@@ -364,6 +364,10 @@ Seguridad de sesion  (Etapa 5, detalle en 4.16 y en SEGURIDAD.md)
      mismo precio que se cobra en el carrito.
    - Filtro por MARCA: muestra solo las marcas que hay con los demas filtros
      (por ejemplo, en Monitores: AOC, ASUS, BenQ, Dell, LG, Samsung).
+   - Filtro por MATERIAL (de que esta hecho: aluminio, acero, vidrio
+     templado, plastico ABS, fibra de carbono...): igual que la marca, solo
+     ofrece los materiales que hay con los demas filtros y queda en la
+     direccion (?material=aluminio).
    - Si un producto no tiene foto se muestra una ilustracion segun su tipo
      (laptop, monitor, procesador, etc.).
 
@@ -415,7 +419,9 @@ Seguridad de sesion  (Etapa 5, detalle en 4.16 y en SEGURIDAD.md)
      tambien, y al cerrarla sigues en el mismo punto del catalogo. El boton
      de compartir copia el enlace del producto. Arriba muestra donde esta
      (Inicio / Categoria / Marca) con enlaces.
-   - Fotos, especificaciones (procesador, RAM, grafica, pantalla) y precio.
+   - Fotos, especificaciones (procesador, RAM, grafica, pantalla y
+     MATERIAL / construccion) y precio. El comparador tambien muestra el
+     material de cada producto.
    - EXISTENCIA: un recuadro con las piezas disponibles ("18 piezas
      disponibles", en naranja "Ultimas N piezas disponibles" si ya va en su
      stock minimo, o "Sin existencias por ahora" con la sugerencia de
@@ -655,7 +661,17 @@ Seguridad de sesion  (Etapa 5, detalle en 4.16 y en SEGURIDAD.md)
       - Si el pago esta pendiente, en vez del rastreo sale un aviso ambar con
         la referencia y la instruccion; el rastreo arranca al confirmarse el
         pago. Si el pedido esta cancelado, sale un aviso rojo.
-      - "Ver detalle" abre productos, importes y guia de envio.
+      - GUIA DE ENVIO: cuando el pedido sale, debajo del rastreo aparecen
+        la paqueteria y el numero de guia, con "Copiar" y el boton
+        "Rastrear" (DHL, FedEx y UPS abren su pagina con la guia ya puesta;
+        en Estafeta, Paquetexpress, Redpack, 99 Minutos y Correos de Mexico
+        "Ir a rastreo" abre su pagina para pegar la guia). Al marcarse
+        enviado llega el aviso a la campana ("Tu pedido va en camino ·
+        DHL Express, guia ...") y el correo con la guia y el boton
+        "Rastrear mi paquete". Si el equipo la agrega o corrige despues,
+        llega otro aviso y otro correo. Los avisos de la campana abren
+        Mis pedidos con ese pedido resaltado (pedidos.html?pedido=<id>).
+      - "Ver detalle" abre productos, importes y forma de pago.
       - "Comprobante" / "Ficha de pago" abre el recibo del pedido.
       - En pedidos con pago pendiente: boton "Ya realice el pago".
       - En pedidos entregados: "Dejar resena" para calificar cada producto.
@@ -1156,6 +1172,15 @@ NAVEGACION RAPIDA EN EL PANEL
              - "Pendiente" = esperando pago. No se avanza sin cobrar: si el
                pago esta pendiente, el sistema ofrece registrarlo primero.
              - Una vez confirmado ya no regresa a "Pendiente".
+             - Al pasar a "Enviado" se abre la ventana de GUIA: paqueteria
+               (lista) y numero de guia. Es obligatoria si el pedido tiene
+               direccion de envio, porque el cliente la recibe en su cuenta
+               y por correo para rastrear su paquete.
+        * Bloque GUIA DE ENVIO: paqueteria, numero y enlace de rastreo.
+          En Procesando se puede capturar antes ("Agregar guia") y en
+          Enviado se corrige ("Corregir guia"); si el pedido ya va en
+          camino, el cliente recibe el aviso y el correo con la guia
+          nueva. Queda en los procesos internos y en la auditoria.
         * "Cancelar pedido" (solo Pendiente, Confirmado o Procesando): en
           una sola transaccion regresa el stock con su movimiento de
           entrada ("Cancelacion de pedido ..."), cancela las garantias,
@@ -1177,8 +1202,17 @@ NAVEGACION RAPIDA EN EL PANEL
 4.9  PRODUCTOS  (admin/productos.html)  [SCM]
    - Catalogo completo: ID, producto, categoria, proveedor, precio, stock,
      stock minimo, estrategia (PUSH/PULL) y estado.
-   - Busqueda por nombre o marca, filtro por categoria, por activo/inactivo
-     y por estrategia (Todos/Push/Pull).
+   - Busqueda por nombre o marca, filtro por categoria, por MATERIAL, por
+     activo/inactivo y por estrategia (Todos/Push/Pull).
+   - MATERIAL / CONSTRUCCION: en el formulario se marcan uno o varios
+     (aluminio, aleacion de magnesio, acero, fibra de carbono, plastico
+     ABS, policarbonato, acrilico, vidrio templado, cobre, tarjeta PCB,
+     caucho/silicon, tela/malla, piel sintetica). Se ve en la ficha y el
+     comparador de la tienda y sirve de filtro en el catalogo, Productos e
+     Inventario. Los 73 productos de ejemplo ya traen uno asignado como
+     punto de partida (lista en public/js/materiales.js); conviene
+     revisarlo. "Sin material capturado" en el filtro muestra los que
+     faltan.
    - "Nuevo producto" y edicion: datos, especificaciones tecnicas, precio
      de venta, costo unitario (lo que cuesta comprarlo al proveedor; con
      el se calcula el costo estimado de cada pedido de reposicion), stock
@@ -1200,8 +1234,19 @@ NAVEGACION RAPIDA EN EL PANEL
 
 4.9a INVENTARIO  (admin/inventario.html)  [SCM]
    - Vista de existencias de los productos activos (separada del catalogo).
-   - Indicadores: productos activos, unidades en stock, valor del
-     inventario (stock x precio), productos en stock bajo y agotados.
+   - VALOR DEL INVENTARIO EN DINERO, segun los filtros: las tarjetas de
+     arriba siguen la busqueda y los filtros (categoria, marca, proveedor,
+     material y estado). Muestran productos, unidades, valor a precio de
+     venta (stock x precio), valor a costo (stock x costo del proveedor;
+     si un producto no tiene costo capturado se toma su precio y se avisa
+     cuantos son), margen potencial (venta - costo) y cuantos estan en
+     stock bajo o agotados.
+   - VALOR POR CATEGORIA: tabla con cada categoria (productos, unidades,
+     valor a precio de venta, valor a costo y % del valor total), con los
+     demas filtros aplicados. Clic en una categoria filtra la tabla por
+     ella (otro clic lo quita). "Exportar CSV" descarga el desglose por
+     categoria y, abajo, cada producto de lo que se ve. Los filtros quedan
+     en la direccion (inventario.html?categoria=1&marca=ASUS...).
    - Alerta de stock critico: en cuanto un producto llega a su stock
      minimo o por debajo, aparece arriba con su proveedor, tiempo de
      entrega, metodo de reabastecimiento, "Generar pedido" (o "OC-100x en
@@ -1210,8 +1255,8 @@ NAVEGACION RAPIDA EN EL PANEL
      "Registrar movimiento" y "Generar pedido" (arriba), "Generar pedido"
      en la alerta y en el detalle (abre el formulario de pedido de
      reposicion ya con el producto).
-   - Tabla con busqueda, filtro por categoria y por estado: stock actual,
-     stock minimo, estado (Normal / Stock bajo / Agotado) y valor.
+   - Tabla con stock actual, stock minimo, estado (Normal / Stock bajo /
+     Agotado) y valor (a precio de venta y, debajo, a costo).
    - Lupa / clic en la fila: detalle del producto con sus ultimos
      movimientos y los botones "Restock", "Registrar movimiento",
      "Minimo, proveedor y push/pull" (cambia stock minimo, costo,
@@ -1247,13 +1292,28 @@ NAVEGACION RAPIDA EN EL PANEL
      usuario "sistema" y motivo "Reabasto automatico: pedido OC-100x
      surtido por <proveedor>".
    - "Nuevo movimiento": producto, tipo (Entrada / Salida), cantidad,
-     motivo (lista segun el tipo: compra a proveedor, devolucion, ajuste,
-     conteo fisico, merma... u "Otro" con texto libre), fecha (por
+     motivo (lista segun el tipo, ver abajo, u "Otro" con texto libre), fecha (por
      defecto ahora; se puede registrar uno de antes) y el usuario que lo
      registra (el de la sesion). Una salida no puede ser mayor al stock
      actual. Una salida cuenta como demanda: si deja al producto en stock
      critico se le genera solo su pedido de reposicion (ver 4.9d).
-   - Filtros por tipo y por nombre de producto.
+   - MOTIVOS:
+        * Entradas: compra a proveedor, devolucion de cliente, donacion o
+          regalo recibido, ajuste por conteo fisico, otro.
+        * Salidas: merma / dano, FALLA o defecto de fabrica, SINIESTRO
+          (inundacion, incendio, sismo...), robo o extravio, SORTEO, rifa o
+          premio, DONACION, ajuste por conteo fisico, muestra o uso interno,
+          devolucion a proveedor, reemplazo a cliente, otro.
+     Las salidas siempre llevan el detalle escrito y el campo sugiere que
+     poner segun el motivo (p. ej. en una donacion: a quien, quien la
+     autorizo y folio del recibo). Robo, siniestro, sorteo y donacion
+     siempre los aprueba un administrador (si no los registra el mismo),
+     sin importar la cantidad: es mercancia que se pierde o se regala.
+   - Filtros por tipo, por MOTIVO (incluye "Automaticos": ventas,
+     cancelaciones, reabasto) y por nombre de producto.
+   - RESUMEN POR MOTIVO: arriba de la tabla, cuantos movimientos, piezas y
+     valor (a costo) hubo de cada situacion con los filtros elegidos, p.
+     ej. cuanto se ha ido en sorteos, donaciones o siniestros.
 
 4.9d PEDIDOS  (admin/ordenes-compra.html)  [SCM]
    - Pedidos de reposicion o suministro: un solo listado con los dos

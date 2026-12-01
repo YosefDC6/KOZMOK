@@ -161,6 +161,8 @@ CREATE TABLE productos (
     restock             VARCHAR(10) DEFAULT 'push' CHECK (restock IN ('push','pull')),
     -- lo que cuesta comprarlo al proveedor (para valorar los pedidos de reposición)
     costo_unitario      NUMERIC(10,2) CHECK (costo_unitario >= 0),
+    -- material / construcción (ids de public/js/materiales.js: aluminio, acero, vidrio…)
+    materiales          TEXT[] NOT NULL DEFAULT '{}',
     -- compatibilidad para el Armador de PC (solo aplica a categoría "Componentes")
     tipo_componente     VARCHAR(20) CHECK (tipo_componente IS NULL OR tipo_componente IN
                          ('cpu','placa_base','ram','gpu','almacenamiento','fuente','gabinete')),
@@ -1099,6 +1101,10 @@ BEGIN
         ELSE NULL END;
     IF titulo IS NULL THEN RETURN NEW; END IF;
     cuerpo := NEW.numero_orden || ' por $' || to_char(NEW.total, 'FM999,999,990.00');
+    -- Al enviarse, el aviso ya trae la paquetería y la guía para rastrearlo.
+    IF NEW.estado = 'enviado' AND COALESCE(NEW.numero_guia, '') <> '' THEN
+        cuerpo := cuerpo || ' · ' || COALESCE(NULLIF(NEW.transportista, ''), 'Paquetería') || ', guía ' || NEW.numero_guia;
+    END IF;
     url := CASE WHEN NEW.estado = 'pendiente' THEN '/recibo.html?id=' || NEW.id ELSE '/pedidos.html?pedido=' || NEW.id END;
     INSERT INTO notificaciones_cliente (cliente_id, categoria, titulo, cuerpo, url) VALUES (NEW.cliente_id, 'pedido', titulo, cuerpo, url);
     RETURN NEW;
@@ -1531,6 +1537,82 @@ VALUES
  ('Gabinete Thermaltake Versa H18', 'Gabinete MicroATX compacto con ventana lateral para equipos de entrada.',
   3, 'Thermaltake', 899.00, 15, 5, '{oficina,estudiante}', NULL, 1, true, 'push',
   'gabinete', NULL, NULL, 'MicroATX', NULL, NULL);
+
+-- Material / construcción de cada producto (la misma lista que
+-- public/js/materiales.js; se corrige en el panel: Productos → Editar).
+UPDATE productos SET materiales = '{aluminio,plastico}' WHERE nombre = 'Laptop ThinkPad E14';
+UPDATE productos SET materiales = '{aluminio,plastico}' WHERE nombre = 'Laptop Gamer Legion 5';
+UPDATE productos SET materiales = '{aluminio}' WHERE nombre = 'MacBook Air M2';
+UPDATE productos SET materiales = '{plastico}' WHERE nombre = 'Laptop ASUS VivoBook 15';
+UPDATE productos SET materiales = '{aluminio,fibra_carbono}' WHERE nombre = 'Laptop Dell XPS 15';
+UPDATE productos SET materiales = '{aluminio,plastico}' WHERE nombre = 'Laptop HP Pavilion 15';
+UPDATE productos SET materiales = '{plastico}' WHERE nombre = 'Laptop Acer Nitro V 15';
+UPDATE productos SET materiales = '{plastico}' WHERE nombre = 'Laptop MSI Katana 15';
+UPDATE productos SET materiales = '{aluminio,plastico}' WHERE nombre = 'Laptop ASUS ROG Strix G16';
+UPDATE productos SET materiales = '{aluminio}' WHERE nombre = 'Laptop Huawei MateBook D15';
+UPDATE productos SET materiales = '{aluminio}' WHERE nombre = 'MacBook Pro 14 M3 Pro';
+UPDATE productos SET materiales = '{acero,plastico}' WHERE nombre = 'PC Escritorio Oficina Pro';
+UPDATE productos SET materiales = '{acero,vidrio}' WHERE nombre = 'PC Gamer RTX 4070';
+UPDATE productos SET materiales = '{acero,aluminio}' WHERE nombre = 'PC Workstation Diseño';
+UPDATE productos SET materiales = '{acero,plastico}' WHERE nombre = 'PC Servidor Mini Torre';
+UPDATE productos SET materiales = '{acero,plastico}' WHERE nombre = 'PC HP Pavilion Desktop TP01';
+UPDATE productos SET materiales = '{acero,plastico}' WHERE nombre = 'PC Gamer Acer Nitro 50';
+UPDATE productos SET materiales = '{acero,plastico}' WHERE nombre = 'PC Dell OptiPlex 7010 Micro';
+UPDATE productos SET materiales = '{aluminio,plastico,pcb}' WHERE nombre = 'Tarjeta Gráfica RTX 4060 Ti';
+UPDATE productos SET materiales = '{aluminio,plastico,pcb}' WHERE nombre = 'Tarjeta Gráfica RTX 4060';
+UPDATE productos SET materiales = '{aluminio,plastico,pcb}' WHERE nombre = 'Tarjeta Gráfica RTX 4070 Super';
+UPDATE productos SET materiales = '{aluminio,plastico,pcb}' WHERE nombre = 'Tarjeta Gráfica AMD Radeon RX 7600';
+UPDATE productos SET materiales = '{aluminio,plastico,pcb}' WHERE nombre = 'Tarjeta Gráfica AMD Radeon RX 7700 XT';
+UPDATE productos SET materiales = '{cobre,pcb}' WHERE nombre = 'Procesador AMD Ryzen 5 7600';
+UPDATE productos SET materiales = '{cobre,pcb}' WHERE nombre = 'Procesador AMD Ryzen 5 5600';
+UPDATE productos SET materiales = '{cobre,pcb}' WHERE nombre = 'Procesador AMD Ryzen 7 7800X3D';
+UPDATE productos SET materiales = '{cobre,pcb}' WHERE nombre = 'Procesador Intel Core i5-13400F';
+UPDATE productos SET materiales = '{cobre,pcb}' WHERE nombre = 'Procesador Intel Core i7-14700K';
+UPDATE productos SET materiales = '{aluminio,pcb}' WHERE nombre = 'Memoria RAM Kingston Fury 32GB (2x16)';
+UPDATE productos SET materiales = '{aluminio,pcb}' WHERE nombre = 'Memoria RAM Corsair Vengeance 16GB (2x8) DDR4';
+UPDATE productos SET materiales = '{pcb}' WHERE nombre = 'Memoria RAM Crucial 16GB DDR5 5600';
+UPDATE productos SET materiales = '{aluminio,pcb}' WHERE nombre = 'Memoria RAM G.Skill Ripjaws V 32GB (2x16) DDR4';
+UPDATE productos SET materiales = '{pcb}' WHERE nombre = 'SSD NVMe Samsung 980 1TB';
+UPDATE productos SET materiales = '{pcb}' WHERE nombre = 'SSD NVMe WD Black SN770 1TB';
+UPDATE productos SET materiales = '{pcb}' WHERE nombre = 'SSD NVMe Crucial P3 Plus 2TB';
+UPDATE productos SET materiales = '{pcb}' WHERE nombre = 'SSD NVMe Kingston NV2 500GB';
+UPDATE productos SET materiales = '{acero}' WHERE nombre = 'Fuente de Poder 650W 80+ Bronze';
+UPDATE productos SET materiales = '{acero}' WHERE nombre = 'Fuente de Poder 750W 80+ Gold';
+UPDATE productos SET materiales = '{acero}' WHERE nombre = 'Fuente de Poder Corsair RM850e 850W 80+ Gold';
+UPDATE productos SET materiales = '{acero}' WHERE nombre = 'Fuente de Poder Seasonic Focus GX-1000 1000W';
+UPDATE productos SET materiales = '{acero}' WHERE nombre = 'Fuente de Poder Thermaltake Smart 550W 80+';
+UPDATE productos SET materiales = '{aluminio,pcb}' WHERE nombre = 'Placa Base ASUS TUF Gaming B650-Plus';
+UPDATE productos SET materiales = '{pcb}' WHERE nombre = 'Placa Base Gigabyte B450M DS3H';
+UPDATE productos SET materiales = '{aluminio,pcb}' WHERE nombre = 'Placa Base MSI PRO B760M-A';
+UPDATE productos SET materiales = '{aluminio,pcb}' WHERE nombre = 'Placa Base ASRock B760 Pro RS';
+UPDATE productos SET materiales = '{aluminio,pcb}' WHERE nombre = 'Placa Base MSI MAG B650 Tomahawk';
+UPDATE productos SET materiales = '{acero,vidrio}' WHERE nombre = 'Gabinete NZXT H510';
+UPDATE productos SET materiales = '{acero,plastico,acrilico}' WHERE nombre = 'Gabinete Cooler Master Q300L';
+UPDATE productos SET materiales = '{acero,vidrio,plastico}' WHERE nombre = 'Gabinete Corsair 4000D Airflow';
+UPDATE productos SET materiales = '{acero,vidrio}' WHERE nombre = 'Gabinete Lian Li Lancool 216';
+UPDATE productos SET materiales = '{acero,vidrio}' WHERE nombre = 'Gabinete Thermaltake Versa H18';
+UPDATE productos SET materiales = '{plastico}' WHERE nombre = 'Monitor Gamer 27" 165Hz';
+UPDATE productos SET materiales = '{plastico}' WHERE nombre = 'Monitor Oficina 24" IPS';
+UPDATE productos SET materiales = '{plastico}' WHERE nombre = 'Monitor LG UltraGear 27" 144Hz';
+UPDATE productos SET materiales = '{plastico}' WHERE nombre = 'Monitor Samsung Odyssey G5 32" Curvo';
+UPDATE productos SET materiales = '{plastico}' WHERE nombre = 'Monitor AOC 24G2 24" 144Hz';
+UPDATE productos SET materiales = '{aluminio,plastico}' WHERE nombre = 'Monitor Dell UltraSharp U2723QE 27" 4K';
+UPDATE productos SET materiales = '{plastico}' WHERE nombre = 'Monitor ASUS ProArt PA278QV 27"';
+UPDATE productos SET materiales = '{plastico}' WHERE nombre = 'Monitor BenQ GW2490 24"';
+UPDATE productos SET materiales = '{plastico}' WHERE nombre = 'Teclado Mecánico RGB';
+UPDATE productos SET materiales = '{aluminio,plastico}' WHERE nombre = 'Teclado Razer BlackWidow V4';
+UPDATE productos SET materiales = '{aluminio,plastico}' WHERE nombre = 'Teclado HyperX Alloy Origins';
+UPDATE productos SET materiales = '{aluminio,plastico}' WHERE nombre = 'Teclado Logitech MX Keys';
+UPDATE productos SET materiales = '{plastico,caucho}' WHERE nombre = 'Mouse Inalámbrico Ergonómico';
+UPDATE productos SET materiales = '{plastico,caucho}' WHERE nombre = 'Mouse Logitech G502 Hero';
+UPDATE productos SET materiales = '{plastico}' WHERE nombre = 'Mouse Razer DeathAdder V3';
+UPDATE productos SET materiales = '{plastico,caucho}' WHERE nombre = 'Mouse Logitech MX Master 3S';
+UPDATE productos SET materiales = '{plastico,piel_sintetica}' WHERE nombre = 'Audífonos Gamer 7.1 Surround';
+UPDATE productos SET materiales = '{plastico,piel_sintetica}' WHERE nombre = 'Audífonos Razer BlackShark V2 X';
+UPDATE productos SET materiales = '{plastico,acero,tela}' WHERE nombre = 'Audífonos SteelSeries Arctis Nova 7';
+UPDATE productos SET materiales = '{plastico}' WHERE nombre = 'Webcam Full HD 1080p';
+UPDATE productos SET materiales = '{plastico}' WHERE nombre = 'Webcam Logitech C920 HD Pro';
+UPDATE productos SET materiales = '{aluminio}' WHERE nombre = 'Hub USB-C Anker 7 en 1';
 
 UPDATE productos SET costo_unitario = ROUND(precio * 0.7, 2);
 

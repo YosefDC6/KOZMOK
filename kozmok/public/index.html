@@ -135,6 +135,7 @@
             <option value="60000">Hasta $60,000</option>
         </select>
         <select id="f-marca" aria-label="Marca"><option value="">Todas las marcas</option></select>
+        <select id="f-material" aria-label="Material"><option value="">Cualquier material</option></select>
         <label class="f-promo"><input type="checkbox" id="f-promocion" /> Solo en promoción</label>
         <label class="f-promo"><input type="checkbox" id="f-disponible" /> Solo disponibles</label>
         <button class="btn btn-outline btn-sm" onclick="limpiarFiltros()">Limpiar</button>
@@ -179,6 +180,7 @@
 <script src="/js/chatbot.js"></script>
 <script src="/js/comparar.js"></script>
 <script src="/js/garantia.js"></script>
+<script src="/js/materiales.js"></script>
 <script>
 let TODOS_LOS_PRODUCTOS = [];
 let BUSQUEDA = '';   // el buscador vive en la navbar; aquí solo guardamos el término
@@ -208,7 +210,7 @@ async function cargarCategorias() {
 // a "modo catálogo": se ve solo la lista con sus filtros.
 function modoResultados() {
     const q = new URLSearchParams(location.search);
-    const enCatalogo = !!(q.get('ver') || q.get('busqueda') || q.get('categoria') || q.get('uso') || q.get('precio_max') || q.get('promocion') || q.get('promo') || q.get('orden'));
+    const enCatalogo = !!(q.get('ver') || q.get('busqueda') || q.get('categoria') || q.get('uso') || q.get('precio_max') || q.get('material') || q.get('promocion') || q.get('promo') || q.get('orden'));
     document.getElementById('catalogo').hidden = !enCatalogo;
     // hero + explorar: solo en la portada
     ['hero', 'explorar', 'promos'].forEach((id) => document.getElementById(id).hidden = enCatalogo);
@@ -329,6 +331,7 @@ function specsTabla(p) {
     const filas = [
         ['Procesador', p.procesador], ['Memoria RAM', p.ram_gb ? `${p.ram_gb} GB` : ''], ['Almacenamiento', p.almacenamiento],
         ['Gráfica', p.tarjeta_grafica], ['Pantalla', p.pantalla],
+        ['Material', Materiales.texto(p.materiales)],
         ['Ideal para', (p.uso_recomendado || []).join(', ')],
     ].filter(([, v]) => v);
     if (!filas.length) return '';
@@ -444,7 +447,7 @@ function abrirFiltros(abrir) {
 document.getElementById('filtros-abrir').addEventListener('click', () => abrirFiltros(true));
 ['filtros-cerrar', 'filtros-overlay', 'filtros-ver'].forEach((id) => document.getElementById(id).addEventListener('click', () => abrirFiltros(false)));
 function contarFiltros() {
-    const n = ['f-categoria', 'f-uso', 'f-precio', 'f-marca'].filter((id) => document.getElementById(id).value).length
+    const n = ['f-categoria', 'f-uso', 'f-precio', 'f-marca', 'f-material'].filter((id) => document.getElementById(id).value).length
         + (document.getElementById('f-promocion').checked ? 1 : 0)
         + (document.getElementById('f-disponible').checked ? 1 : 0);
     document.getElementById('filtros-n').textContent = n ? n : '';
@@ -481,6 +484,8 @@ async function cargarProductos() {
     if (precio) params.set('precio_max', precio);
     const marca = document.getElementById('f-marca').value;
     if (marca) params.set('marca', marca);
+    const material = document.getElementById('f-material').value;
+    if (material) params.set('material', material);
     const soloPromo = document.getElementById('f-promocion').checked;
     if (soloPromo) params.set('promocion', '1');
     const soloDisp = document.getElementById('f-disponible').checked;
@@ -497,15 +502,21 @@ async function cargarProductos() {
 
     const grid = document.getElementById('grid-productos');
     grid.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
-    renderFilterChips(busqueda, categoria, uso, precio, marca, soloPromo, soloDisp);
+    renderFilterChips(busqueda, categoria, uso, precio, marca, soloPromo, soloDisp, material);
     try {
-        const consulta = new URLSearchParams(params); consulta.delete('marca');
+        const consulta = new URLSearchParams(params); consulta.delete('marca'); consulta.delete('material');
         const productos = await api('/productos?' + consulta.toString());
         // Marcas disponibles con los demás filtros; la marca se filtra aquí.
         const sel = document.getElementById('f-marca');
         const marcas = [...new Set(productos.map((p) => p.marca).filter(Boolean))].sort((a, b) => a.localeCompare(b));
         sel.innerHTML = '<option value="">Todas las marcas</option>' + marcas.map((m) => `<option ${m === marca ? 'selected' : ''}>${m}</option>`).join('');
-        const lista = marca ? productos.filter((p) => p.marca === marca) : productos;
+        // Materiales disponibles con los demás filtros (de qué están hechos).
+        const selM = document.getElementById('f-material');
+        const mats = new Set(productos.flatMap((p) => p.materiales || []));
+        if (material) mats.add(material);
+        selM.innerHTML = '<option value="">Cualquier material</option>' + Materiales.LISTA.filter((m) => mats.has(m.id))
+            .map((m) => `<option value="${m.id}" ${m.id === material ? 'selected' : ''}>${m.nombre}</option>`).join('');
+        const lista = productos.filter((p) => (!marca || p.marca === marca) && (!material || (p.materiales || []).includes(material)));
         TODOS_LOS_PRODUCTOS = lista;
         renderProductos(ordenar(lista));
         contarFiltros();
@@ -522,7 +533,7 @@ async function cargarProductos() {
 }
 
 const USO_LABEL = { gaming: 'Gaming', oficina: 'Oficina', diseno: 'Diseño', programacion: 'Programación', estudiante: 'Estudiante', streaming: 'Streaming' };
-function renderFilterChips(busqueda, categoria, uso, precio, marca, soloPromo, soloDisp) {
+function renderFilterChips(busqueda, categoria, uso, precio, marca, soloPromo, soloDisp, material) {
     const cont = document.getElementById('active-filters');
     const chips = [];
     if (busqueda) chips.push(['busqueda', `“${busqueda}”`]);
@@ -530,6 +541,7 @@ function renderFilterChips(busqueda, categoria, uso, precio, marca, soloPromo, s
     if (uso) chips.push(['f-uso', USO_LABEL[uso] || uso]);
     if (precio) chips.push(['f-precio', `Hasta ${formatoMoneda(precio)}`]);
     if (marca) chips.push(['f-marca', marca]);
+    if (material) chips.push(['f-material', escHTML(Materiales.nombre(material))]);
     if (soloPromo) chips.push(['f-promocion', 'En promoción']);
     if (soloDisp) chips.push(['f-disponible', 'Disponibles']);
     if (PROMO_SEL) chips.push(['promo', `Promoción: ${escHTML(PROMO_SEL.nombre)}`]);
@@ -575,7 +587,7 @@ function actualizarEncabezado(categoria, busqueda, uso, soloPromo, novedades) {
 
 function limpiarFiltros() {
     BUSQUEDA = ''; PROMO_SEL = null;
-    ['f-categoria', 'f-uso', 'f-precio', 'f-marca'].forEach((id) => document.getElementById(id).value = '');
+    ['f-categoria', 'f-uso', 'f-precio', 'f-marca', 'f-material'].forEach((id) => document.getElementById(id).value = '');
     document.getElementById('f-promocion').checked = false;
     document.getElementById('f-disponible').checked = false;
     cargarProductos();
@@ -844,7 +856,7 @@ window.addEventListener('popstate', () => {
 document.getElementById('modal-producto').addEventListener('click', (e) => { if (e.target.id === 'modal-producto') cerrarFicha(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.getElementById('modal-producto').classList.contains('open')) cerrarFicha(); });
 
-['f-categoria', 'f-uso', 'f-precio', 'f-marca', 'f-promocion', 'f-disponible'].forEach((id) => {
+['f-categoria', 'f-uso', 'f-precio', 'f-marca', 'f-material', 'f-promocion', 'f-disponible'].forEach((id) => {
     document.getElementById(id).addEventListener('change', cargarProductos);
 });
 document.getElementById('f-orden').addEventListener('change', () => {
@@ -866,6 +878,10 @@ function aplicarFiltrosDeURL() {
     if (q.get('disponible')) document.getElementById('f-disponible').checked = true;
     if (/^\d+$/.test(q.get('promo') || '')) PROMO_SEL = { id: Number(q.get('promo')), nombre: 'cargando…' };
     if (q.get('orden') === 'novedades') document.getElementById('f-orden').value = 'novedades';
+    if (q.get('material') && Materiales.LISTA.some((m) => m.id === q.get('material'))) {
+        const m = q.get('material');
+        document.getElementById('f-material').innerHTML = `<option value="${m}" selected>${Materiales.nombre(m)}</option>`;
+    }
     if (q.get('marca')) document.getElementById('f-marca').innerHTML = `<option value="${q.get('marca').replace(/"/g, '')}" selected>${q.get('marca').replace(/</g, '')}</option>`;
 }
 

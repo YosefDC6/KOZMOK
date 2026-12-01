@@ -16,6 +16,7 @@
         <div class="filters-bar">
             <input type="text" id="f-buscar" placeholder="Buscar producto o marca…" oninput="renderTablaProductos()" />
             <select id="f-categoria" onchange="renderTablaProductos()"><option value="">Todas las categorías</option></select>
+            <select id="f-material" onchange="renderTablaProductos()"><option value="">Cualquier material</option></select>
             <select id="f-activo" onchange="renderTablaProductos()">
                 <option value="">Activos e inactivos</option>
                 <option value="1">Solo activos</option>
@@ -47,6 +48,7 @@
 <script src="/js/toast.js"></script>
 <script src="/admin/js/permisos.js"></script>
 <script src="/admin/js/admin-layout.js"></script>
+<script src="/js/materiales.js"></script>
 <script>
 requireAuthAdmin();
 renderAdminSidebar('productos');
@@ -58,6 +60,8 @@ let CATEGORIAS = [];
 let PROVEEDORES = [];
 let PRODUCTOS_CACHE = [];
 let FILTRO_RESTOCK = 'todos';
+document.getElementById('f-material').innerHTML = '<option value="">Cualquier material</option><option value="-">Sin material capturado</option>'
+    + Materiales.LISTA.map((m) => `<option value="${m.id}">${m.nombre}</option>`).join('');
 
 async function cargarCategorias() {
     CATEGORIAS = await api('/categorias');
@@ -96,7 +100,9 @@ function renderTablaProductos() {
     const q = document.getElementById('f-buscar').value.trim().toLowerCase();
     const cat = document.getElementById('f-categoria').value;
     const act = document.getElementById('f-activo').value;
+    const mat = document.getElementById('f-material').value;
     const lista = PRODUCTOS_CACHE.filter((p) =>
+        (!mat || (mat === '-' ? !(p.materiales || []).length : (p.materiales || []).includes(mat))) &&
         (FILTRO_RESTOCK === 'todos' || (p.restock || 'push') === FILTRO_RESTOCK) &&
         (!cat || String(p.categoria_id) === cat) &&
         (act === '' || String(p.activo ? 1 : 0) === act) &&
@@ -105,7 +111,7 @@ function renderTablaProductos() {
     document.getElementById('tabla-productos').innerHTML = lista.length ? lista.map((p) => `
         <tr>
             <td class="mono">${p.id}</td>
-            <td>${p.nombre}<div style="color:var(--text-muted);font-size:.78rem">${p.marca || ''}</div></td>
+            <td>${p.nombre}<div style="color:var(--text-muted);font-size:.78rem">${[p.marca, Materiales.texto(p.materiales)].filter(Boolean).join(' · ')}</div></td>
             <td>${p.categoria_nombre || '—'}</td>
             <td>${p.proveedor_nombre || '<span style="color:var(--text-muted)">sin asignar</span>'}</td>
             <td class="mono">${formatoMoneda(p.precio)}</td>
@@ -176,6 +182,15 @@ function formularioProducto(p = {}) {
                 </label>`).join('')}
             </div>
         </div>
+        <div class="field">
+            <label>Material / construcción</label>
+            <div style="display:flex;flex-wrap:wrap;gap:8px">
+                ${Materiales.LISTA.map((m) => `<label style="display:flex;align-items:center;gap:5px;width:auto;font-size:.82rem">
+                    <input type="checkbox" style="width:auto" class="mat-check" value="${m.id}" ${(p.materiales || []).includes(m.id) ? 'checked' : ''}/> ${m.nombre}
+                </label>`).join('')}
+            </div>
+            <small style="color:var(--text-muted)">De qué está hecho (chasis, carcasa, paneles). Se ve en la ficha de la tienda y sirve para filtrar el catálogo.</small>
+        </div>
         <div class="field"><label><input type="checkbox" id="p-activo" style="width:auto;display:inline-block" ${p.activo !== false ? 'checked' : ''}/> Activo en catálogo</label></div>
         <div class="field"><label><input type="checkbox" id="p-destacado" style="width:auto;display:inline-block" ${p.destacado ? 'checked' : ''}/> Destacado en la portada de la tienda</label></div>
     `;
@@ -237,6 +252,7 @@ function leerFormularioProducto() {
         tarjeta_grafica: document.getElementById('p-gpu').value,
         pantalla: document.getElementById('p-pantalla').value,
         uso_recomendado: usoRecomendado,
+        materiales: Array.from(document.querySelectorAll('.mat-check:checked')).map((c) => c.value),
         activo: document.getElementById('p-activo').checked,
         destacado: document.getElementById('p-destacado').checked,
     };

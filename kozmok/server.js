@@ -19,6 +19,8 @@ const facturama = require('./facturama.js');   // factura electrónica CFDI 4.0 
 const correo_ = correo;   // alias para funciones donde "correo" es la dirección del cliente
 // Permisos por rol: el mismo archivo que arma el menú del panel.
 const { PERMISOS, puedeVer } = require('./public/admin/js/permisos.js');
+const Paqueterias = require('./public/js/paqueterias.js');
+const Materiales = require('./public/js/materiales.js');   // materiales de construcción de los productos (lista compartida con la tienda)   // paqueterías y enlaces de rastreo (también en la tienda y el panel)
 
 const app = express();
 // Detrás de un túnel o proxy en la misma computadora (Cloudflare Tunnel,
@@ -416,6 +418,10 @@ BEGIN
         ELSE NULL END;
     IF titulo IS NULL THEN RETURN NEW; END IF;
     cuerpo := NEW.numero_orden || ' por $' || to_char(NEW.total, 'FM999,999,990.00');
+    -- Al enviarse, el aviso ya trae la paquetería y la guía para rastrearlo.
+    IF NEW.estado = 'enviado' AND COALESCE(NEW.numero_guia, '') <> '' THEN
+        cuerpo := cuerpo || ' · ' || COALESCE(NULLIF(NEW.transportista, ''), 'Paquetería') || ', guía ' || NEW.numero_guia;
+    END IF;
     url := CASE WHEN NEW.estado = 'pendiente' THEN '/recibo.html?id=' || NEW.id ELSE '/pedidos.html?pedido=' || NEW.id END;
     INSERT INTO notificaciones_cliente (cliente_id, categoria, titulo, cuerpo, url) VALUES (NEW.cliente_id, 'pedido', titulo, cuerpo, url);
     RETURN NEW;
@@ -1714,7 +1720,7 @@ function cotizarLineas(lineas, promos, impuestos, { descuentoPuntos = 0, cupon =
 
 // Consulta del catálogo (la usan GET /api/productos y GET /api/catalogo).
 // Filtros: categoria (nombre o id), uso, marca, precio_min, precio_max,
-// busqueda / buscar, destacado=1, promocion=1, orden=novedades.
+// busqueda / buscar, destacado=1, promocion=1, orden=novedades, material=aluminio.
 // Campos internos que el público no debe ver (costos, proveedor, estrategia)
 const CAMPOS_INTERNOS_PRODUCTO = ['costo_unitario', 'proveedor_id', 'vendedor_id', 'restock'];
 function productoPublico(p) {
@@ -1748,6 +1754,7 @@ async function leerCatalogo(q) {
     }
     if (uso) { cond.push(`$${i++} = ANY(p.uso_recomendado)`); values.push(uso); }
     if (marca) { cond.push(`p.marca ILIKE $${i++}`); values.push(`%${marca}%`); }
+    if (q.material) { cond.push(`$${i++} = ANY(p.materiales)`); values.push(String(q.material)); }
     if (precio_min) { cond.push(`p.precio >= $${i++}`); values.push(precio_min); }
     if (precio_max) { cond.push(`p.precio <= $${i++}`); values.push(precio_max); }
     if (busqueda) { cond.push(`(p.nombre ILIKE $${i} OR p.descripcion ILIKE $${i} OR p.marca ILIKE $${i})`); values.push(`%${busqueda}%`); i++; }
@@ -2720,7 +2727,7 @@ async function detallePedidoCorreo(pedidoId) {
 
 async function avisarEstadoPedidos() {
     const r = await pool.query(
-        `SELECT pe.id, pe.numero_orden, pe.estado, pe.estado_notificado, pe.total, pe.metodo_tipo, pe.pago_estado,
+        `SELECT pe.id, pe.numero_orden, pe.estado, pe.estado_notificado, pe.total, pe.metodo_tipo, pe.pago_estado, pe.numero_guia, pe.transportista,
                 c.id AS cliente_id, c.nombre, c.correo, c.token_baja,
                 COALESCE((c.preferencias->>'estado_pedidos')::boolean, TRUE) AS quiere
          FROM pedidos pe JOIN clientes c ON c.id = pe.cliente_id
@@ -2743,13 +2750,17 @@ async function avisarEstadoPedidos() {
                 : 'El reembolso se hace por el mismo medio con el que pagaste; puede tardar de 5 a 10 días hábiles según tu banco.';
             extra += ' Los puntos que ganaste con este pedido se descontaron y los que canjeaste se te devolvieron.';
         }
+        // Enviado: la guía va arriba, con el botón para rastrear el paquete.
+        const ras = p.estado === 'enviado' ? Paqueterias.rastreo(p.transportista, p.numero_guia) : null;
+        if (ras) extra += `\n\nPaquetería: ${ras.nombre}\nNúmero de guía: ${ras.guia}\n${textoRastreo(ras)}`;
         const det = await detallePedidoCorreo(p.id);
         await enviarCorreo(pool, {
             para: p.correo, tipo: 'pedido', cliente_id: p.cliente_id, pedido_id: p.id, notificar: false,   // el trigger ya avisó en la cuenta
             asunto: `${titulo} · ${p.numero_orden}`,
             cuerpo: `Hola ${p.nombre.split(' ')[0]}:\n\n${titulo}: ${p.numero_orden} por ${precioTxt(p.total)}.\n${extra}\n\n${det.texto}\n\n¿Algo no cuadra? Responde este correo o escríbenos desde Soporte en tu cuenta.`,
             extraHtml: det.html,
-            boton: { texto: p.estado === 'pendiente' ? 'Ver mi ficha de pago' : 'Ver mi pedido', url: p.estado === 'pendiente' ? `${urlBase(null)}/recibo.html?id=${p.id}` : `${urlBase(null)}/pedidos.html` },
+            boton: ras ? botonRastreo(ras, p.id)
+                : { texto: p.estado === 'pendiente' ? 'Ver mi ficha de pago' : 'Ver mi pedido', url: p.estado === 'pendiente' ? `${urlBase(null)}/recibo.html?id=${p.id}` : `${urlBase(null)}/pedidos.html` },
             bajaUrl: bajaUrlDe(null, p.token_baja, 'estado_pedidos'),
         });
     }
@@ -4825,7 +4836,7 @@ const PERMISOS_API = [
     // ERP
     { ruta: /^\/erp\/(clientes|productos)$/,            metodos: ['POST', 'PUT', 'DELETE'], permisos: ['orden-nueva'] },
     { ruta: /^\/erp\/ordenes(\/procesar)?$/,            metodos: ['POST'], permisos: ['orden-nueva'] },
-    { ruta: /^\/erp\/ordenes\/\d+\/estado$/,            metodos: ['PUT'], permisos: ['ordenes-erp'] },
+    { ruta: /^\/erp\/ordenes\/\d+\/(estado|guia)$/,      metodos: ['PUT'], permisos: ['ordenes-erp'] },
     { ruta: /^\/erp\/estado$/,                          metodos: ['PUT'], permisos: ['nivel-erp'] },
     { ruta: /^\/erp\/reportes\/guardados(\/|$)/,        metodos: TODO, permisos: ['reportes-erp'] },
     { ruta: /^\/erp\/recursos(\/|$)/,                 metodos: TODO, permisos: ['recursos'] },
@@ -6395,6 +6406,7 @@ app.post('/api/admin/productos', asyncRoute(async (req, res) => {
         procesador, ram_gb, almacenamiento, tarjeta_grafica, pantalla,
         uso_recomendado, imagen_url, proveedor_id, vendedor_id, activo, restock, costo_unitario, destacado
     } = req.body;
+    const materiales = Materiales.limpiar(req.body.materiales);
 
     if (!nombre || precio === undefined || precio < 0) {
         return res.status(400).json({ message: 'Nombre y precio válido son requeridos' });
@@ -6406,14 +6418,14 @@ app.post('/api/admin/productos', asyncRoute(async (req, res) => {
         `INSERT INTO productos
          (nombre, descripcion, categoria_id, marca, precio, stock, stock_minimo,
           procesador, ram_gb, almacenamiento, tarjeta_grafica, pantalla,
-          uso_recomendado, imagen_url, proveedor_id, vendedor_id, activo, restock, costo_unitario, destacado)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+          uso_recomendado, imagen_url, proveedor_id, vendedor_id, activo, restock, costo_unitario, destacado, materiales)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
          RETURNING *`,
         [nombre, descripcion || '', categoria_id || null, marca || '', precio, stock || 0, stock_minimo || 5,
             procesador || null, ram_gb || null, almacenamiento || null, tarjeta_grafica || null, pantalla || null,
             uso_recomendado || [], imagen_url || '', proveedor_id || null, vendedor_id || null,
             activo !== undefined ? activo : true, restock || 'push',
-            costo_unitario === undefined || costo_unitario === '' ? null : costo_unitario, destacado === true]
+            costo_unitario === undefined || costo_unitario === '' ? null : costo_unitario, destacado === true, materiales]
     );
     const nuevo = result.rows[0];
     // El stock inicial también queda como movimiento (de dónde salió cada pieza)
@@ -6457,14 +6469,16 @@ app.put('/api/admin/productos/:id', asyncRoute(async (req, res) => {
             uso_recomendado = COALESCE($13, uso_recomendado), imagen_url = COALESCE($14, imagen_url),
             proveedor_id = COALESCE($15, proveedor_id), activo = COALESCE($16, activo),
             restock = COALESCE($17, restock), costo_unitario = COALESCE($18, costo_unitario),
-            destacado = COALESCE($20, destacado)
+            destacado = COALESCE($20, destacado), materiales = COALESCE($21::text[], materiales)
          WHERE id = $19 RETURNING *`,
         [nombre, descripcion, categoria_id, marca, precio, stock, stock_minimo, procesador, ram_gb,
             almacenamiento, tarjeta_grafica, pantalla, uso_recomendado, imagen_url, proveedor_id, activo, restock,
-            costo_unitario === '' ? null : costo_unitario, req.params.id, typeof destacado === 'boolean' ? destacado : null]
+            costo_unitario === '' ? null : costo_unitario, req.params.id, typeof destacado === 'boolean' ? destacado : null,
+            req.body.materiales === undefined ? null : Materiales.limpiar(req.body.materiales)]
     );
     if (result.rows.length === 0) return res.status(404).json({ message: 'Producto no encontrado' });
-    const cambio = diferencias(previo, result.rows[0], ['nombre', 'precio', 'costo_unitario', 'stock_minimo', 'activo', 'proveedor_id', 'restock', 'categoria_id', 'marca']);
+    const cambio = diferencias({ ...previo, materiales: Materiales.texto(previo.materiales) }, { ...result.rows[0], materiales: Materiales.texto(result.rows[0].materiales) },
+        ['nombre', 'precio', 'costo_unitario', 'stock_minimo', 'activo', 'proveedor_id', 'restock', 'categoria_id', 'marca', 'materiales']);
     if (cambio) {
         const sube = Number(result.rows[0].precio) !== Number(previo.precio);
         await auditar(pool, req, { accion: sube ? 'producto_precio' : 'producto_edicion', entidad: 'producto', entidad_id: previo.id, ...cambio, motivo: req.body.motivo_cambio || null });
@@ -6689,8 +6703,24 @@ app.put('/api/admin/movimientos-inventario/:id/fecha', asyncRoute(async (req, re
 // umbral quedan PENDIENTES (no tocan el stock) hasta que un administrador
 // las apruebe: así nadie puede dar de baja mercancía valiosa solo.
 const MOTIVOS_INV = {
-    entrada: { compra: 'Compra a proveedor', devolucion_cliente: 'Devolución de cliente', conteo: 'Ajuste por conteo físico', otro: 'Otro' },
-    salida: { merma: 'Merma / daño', robo: 'Robo o extravío', conteo: 'Ajuste por conteo físico', uso_interno: 'Muestra o uso interno', devolucion_proveedor: 'Devolución a proveedor', reemplazo_cliente: 'Reemplazo a cliente (cambio)', otro: 'Otro' },
+    entrada: { compra: 'Compra a proveedor', devolucion_cliente: 'Devolución de cliente', donacion_recibida: 'Donación o regalo recibido', conteo: 'Ajuste por conteo físico', otro: 'Otro' },
+    salida: { merma: 'Merma / daño', falla: 'Falla o defecto de fábrica', siniestro: 'Siniestro (inundación, incendio, sismo…)', robo: 'Robo o extravío',
+        sorteo: 'Sorteo, rifa o premio', donacion: 'Donación', conteo: 'Ajuste por conteo físico', uso_interno: 'Muestra o uso interno',
+        devolucion_proveedor: 'Devolución a proveedor', reemplazo_cliente: 'Reemplazo a cliente (cambio)', otro: 'Otro' },
+};
+// Salidas que, sin importar cuántas piezas sean, aprueba un administrador:
+// mercancía que se pierde o se regala (control interno contra fraudes).
+const MOTIVOS_CON_FIRMA = ['robo', 'siniestro', 'sorteo', 'donacion'];
+// Qué conviene escribir en el detalle de cada motivo (el panel lo muestra
+// como ejemplo en el campo).
+const AYUDA_MOTIVO = {
+    falla: 'Qué falla tiene, número de serie y si se reclamará al proveedor',
+    siniestro: 'Qué pasó (inundación, incendio…), fecha, área del almacén afectada y folio de la aseguradora si lo hay',
+    robo: 'Cómo se detectó, quién lo reportó y folio de la denuncia si la hay',
+    sorteo: 'Nombre del sorteo o dinámica, fecha y ganador (nombre o folio)',
+    donacion: 'A quién se donó (institución), quién la autorizó y folio del recibo de donativo',
+    donacion_recibida: 'De quién se recibió y para qué',
+    merma: 'Cómo se dañó y quién lo detectó',
 };
 const BAJA_UMBRAL_VALOR = Number(process.env.BAJA_UMBRAL_VALOR) || 3000;   // pesos
 const BAJA_UMBRAL_PIEZAS = Number(process.env.BAJA_UMBRAL_PIEZAS) || 3;
@@ -6703,7 +6733,7 @@ const INV_MAX_EXISTENCIA = Math.max(1, Math.min(1000000, Number(process.env.INVE
 const excedeExistencia = (stock, cantidad) => Number(stock) + Number(cantidad) > INV_MAX_EXISTENCIA
     ? `Con esta entrada quedarían ${(Number(stock) + Number(cantidad)).toLocaleString('es-MX')} piezas; el máximo por producto es ${INV_MAX_EXISTENCIA.toLocaleString('es-MX')} (hoy hay ${Number(stock).toLocaleString('es-MX')}).`
     : null;
-app.get('/api/admin/movimientos-inventario/motivos', (req, res) => res.json({ motivos: MOTIVOS_INV, umbral_valor: BAJA_UMBRAL_VALOR, umbral_piezas: BAJA_UMBRAL_PIEZAS, max_movimiento: INV_MAX_MOVIMIENTO, max_existencia: INV_MAX_EXISTENCIA }));
+app.get('/api/admin/movimientos-inventario/motivos', (req, res) => res.json({ motivos: MOTIVOS_INV, con_firma: MOTIVOS_CON_FIRMA, ayuda: AYUDA_MOTIVO, umbral_valor: BAJA_UMBRAL_VALOR, umbral_piezas: BAJA_UMBRAL_PIEZAS, max_movimiento: INV_MAX_MOVIMIENTO, max_existencia: INV_MAX_EXISTENCIA }));
 
 app.post('/api/admin/movimientos-inventario', asyncRoute(async (req, res) => {
     // La fecha de REGISTRO la pone la base de datos; la del movimiento (cuándo
@@ -6739,7 +6769,7 @@ app.post('/api/admin/movimientos-inventario', asyncRoute(async (req, res) => {
         }
         const valor = redondear(Number(prod.costo_unitario || prod.precio) * cantidad);
         const necesitaFirma = tipo === 'salida' && req.usuario.rol !== 'admin'
-            && (valor >= BAJA_UMBRAL_VALOR || cantidad >= BAJA_UMBRAL_PIEZAS || motivoTipo === 'robo');
+            && (valor >= BAJA_UMBRAL_VALOR || cantidad >= BAJA_UMBRAL_PIEZAS || MOTIVOS_CON_FIRMA.includes(motivoTipo));
         const motivo = `${MOTIVOS_INV[tipo][motivoTipo]}${detalle ? ': ' + detalle : ''}`;
         const mov = (await db.query(
             `INSERT INTO movimientos_inventario (producto_id, tipo, cantidad, motivo, motivo_tipo, usuario_id, estado, valor, fecha_movimiento)
@@ -7455,8 +7485,12 @@ const cambiarEstadoPedido = asyncRoute(async (req, res) => {
         if (ORDEN.indexOf(estado) <= ORDEN.indexOf(pedido.estado)) {
             throw new Error(`Un pedido "${pedido.estado}" no puede regresar a "${estado}"`);
         }
-        const guia = String(req.body.numero_guia || '').trim().slice(0, 50);
-        const transportista = String(req.body.transportista || '').trim().slice(0, 100);
+        const { guia, transportista } = leerGuia(req.body);
+        // Un pedido con dirección de envío no sale sin guía: el cliente la
+        // necesita para ver dónde viene su paquete (aviso y correo).
+        if (estado === 'enviado' && pedido.direccion_envio && !(guia || pedido.numero_guia)) {
+            throw new Error('Escribe la paquetería y el número de guía: el cliente los recibe para rastrear su pedido');
+        }
         if (guia || transportista) {
             await client.query('UPDATE pedidos SET numero_guia = COALESCE(NULLIF($2, \'\'), numero_guia), transportista = COALESCE(NULLIF($3, \'\'), transportista) WHERE id = $1',
                 [pedido.id, guia, transportista]);
@@ -7485,6 +7519,85 @@ const cambiarEstadoPedido = asyncRoute(async (req, res) => {
 });
 app.put('/api/admin/pedidos/:id/estado', cambiarEstadoPedido);
 app.put('/api/admin/erp/ordenes/:id/estado', cambiarEstadoPedido);
+
+// Guía de envío: paquetería (de la lista de paqueterias.js, o el nombre si
+// es "otra") y número. Se limpia a letras, números y guiones.
+function leerGuia(body = {}) {
+    const guia = String(body.numero_guia || '').replace(/[^A-Za-z0-9-]/g, '').slice(0, 50);
+    const p = Paqueterias.buscar(body.paqueteria);
+    let transportista = p && p.id !== 'otra' ? p.nombre : String(body.transportista || '').trim().slice(0, 100);
+    if (!transportista && body.transportista) transportista = String(body.transportista).trim().slice(0, 100);
+    if (guia && guia.length < 6) throw new Error('El número de guía parece incompleto (mínimo 6 caracteres)');
+    if (guia && !transportista) throw new Error('Elige la paquetería de la guía');
+    return { guia, transportista };
+}
+
+// Avisa al cliente (campana y correo) la guía de un pedido ya enviado:
+// cuando se agrega después de marcarlo enviado o se corrige.
+async function avisarGuia(pedidoId, { corregida = false } = {}) {
+    const r = await pool.query(
+        `SELECT pe.id, pe.numero_orden, pe.numero_guia, pe.transportista, c.id AS cliente_id, c.nombre, c.correo, c.token_baja,
+                COALESCE((c.preferencias->>'estado_pedidos')::boolean, TRUE) AS quiere, (${CLIENTE_AVISABLE}) AS avisable
+         FROM pedidos pe JOIN clientes c ON c.id = pe.cliente_id WHERE pe.id = $1`, [pedidoId]);
+    const p = r.rows[0];
+    if (!p || !p.numero_guia) return;
+    const ras = Paqueterias.rastreo(p.transportista, p.numero_guia);
+    const titulo = corregida ? 'Actualizamos la guía de tu pedido' : 'Ya tienes la guía de tu pedido';
+    await notificarCliente(pool, p.cliente_id, { categoria: 'pedido', titulo,
+        cuerpo: `${p.numero_orden} · ${ras.nombre}, guía ${ras.guia}`, url: `/pedidos.html?pedido=${p.id}` });
+    if (!p.avisable || !p.quiere) return;
+    const det = await detallePedidoCorreo(p.id);
+    await enviarCorreo(pool, {
+        para: p.correo, tipo: 'pedido', cliente_id: p.cliente_id, pedido_id: p.id, notificar: false,
+        asunto: `${titulo} · ${p.numero_orden}`,
+        cuerpo: `Hola ${p.nombre.split(' ')[0]}:\n\n${titulo} ${p.numero_orden}.\nPaquetería: ${ras.nombre}\nNúmero de guía: ${ras.guia}\n${textoRastreo(ras)}\n\n${det.texto}`,
+        extraHtml: det.html,
+        boton: botonRastreo(ras, p.id),
+        bajaUrl: bajaUrlDe(null, p.token_baja, 'estado_pedidos'),
+    });
+}
+const textoRastreo = (ras) => ras.directo ? 'Con el botón de abajo ves en la página de la paquetería dónde viene tu paquete.'
+    : ras.url ? `Copia el número de guía y pégalo en la página de rastreo de ${ras.nombre}: ${ras.url}`
+    : `Rastréalo con ese número en la página de ${ras.nombre}.`;
+const botonRastreo = (ras, pedidoId) => ras && ras.url
+    ? { texto: 'Rastrear mi paquete', url: ras.url }
+    : { texto: 'Ver mi pedido', url: `${urlBase(null)}/pedidos.html?pedido=${pedidoId}` };
+
+// Agregar o corregir la guía sin cambiar el estado (p. ej. se marcó enviado
+// sin ella, o hubo un error de dedo). Si el pedido ya va en camino, el
+// cliente recibe el aviso y el correo con la guía nueva.
+const guardarGuia = asyncRoute(async (req, res) => {
+    const client = await pool.connect();
+    let avisar = null;
+    try {
+        await client.query('BEGIN');
+        const pr = await client.query('SELECT * FROM pedidos WHERE id = $1 FOR UPDATE', [req.params.id]);
+        if (!pr.rows[0]) throw Object.assign(new Error('Pedido no encontrado'), { status: 404 });
+        const pedido = pr.rows[0];
+        if (!['procesando', 'enviado'].includes(pedido.estado)) {
+            throw new Error(pedido.estado === 'entregado' ? 'El pedido ya se entregó; su guía ya no cambia' : 'La guía se captura cuando el pedido está en preparación o enviado');
+        }
+        const { guia, transportista } = leerGuia(req.body);
+        if (!guia) throw new Error('Escribe el número de guía');
+        if (guia === pedido.numero_guia && transportista === pedido.transportista) throw new Error('La guía no cambió');
+        await client.query('UPDATE pedidos SET numero_guia = $2, transportista = $3 WHERE id = $1', [pedido.id, guia, transportista]);
+        await registrarProceso(client, pedido.id, 'envio', `Guía ${pedido.numero_guia ? 'corregida' : 'registrada'}: ${transportista} ${guia}`,
+            { usuarioId: req.usuario.id, automatico: false });
+        await auditar(client, req, { accion: 'pedido_guia', entidad: 'pedido', entidad_id: pedido.numero_orden,
+            antes: { guia: pedido.numero_guia, transportista: pedido.transportista }, despues: { guia, transportista } });
+        await client.query('COMMIT');
+        if (pedido.estado === 'enviado' && pedido.cliente_id) avisar = { corregida: !!pedido.numero_guia };
+        res.json({ message: avisar ? 'Guía guardada; le avisamos al cliente' : 'Guía guardada; el cliente la verá al marcar el pedido como enviado' });
+    } catch (e) {
+        await client.query('ROLLBACK');
+        return res.status(e.status || 400).json({ message: seg.mensajeSeguro(e) });
+    } finally {
+        client.release();
+    }
+    if (avisar) avisarGuia(Number(req.params.id), avisar).catch((e) => console.error('Aviso de guía:', e.message));
+});
+app.put('/api/admin/pedidos/:id/guia', guardarGuia);
+app.put('/api/admin/erp/ordenes/:id/guia', guardarGuia);
 
 // Registrar el pago de un pedido SPEI / en tienda: lo marca como pagado,
 // lo pasa a 'confirmado' y recién ahí otorga los puntos y actualiza métricas.
@@ -9834,6 +9947,15 @@ async function migrarEsquema() {
     await pool.query(`UPDATE clientes SET token_baja = md5(random()::text || clock_timestamp()::text || id) WHERE token_baja IS NULL`);
     const yaHabia = await pool.query(`SELECT 1 FROM information_schema.columns WHERE table_name = 'pedidos' AND column_name = 'estado_notificado'`);
     await pool.query('ALTER TABLE pedidos ADD COLUMN IF NOT EXISTS estado_notificado VARCHAR(20)');
+    // Material / construcción de cada producto (ids de public/js/materiales.js).
+    // La primera vez se llenan los productos de ejemplo; después se edita en el panel.
+    const sinMateriales = (await pool.query(`SELECT 1 FROM information_schema.columns WHERE table_name = 'productos' AND column_name = 'materiales'`)).rowCount === 0;
+    if (sinMateriales) {
+        await pool.query(`ALTER TABLE productos ADD COLUMN materiales TEXT[] NOT NULL DEFAULT '{}'`);
+        for (const [nombre, mats] of Object.entries(Materiales.INICIALES)) {
+            await pool.query('UPDATE productos SET materiales = $2 WHERE nombre = $1', [nombre, mats]);
+        }
+    }
     // Pedido sin pagar que el cliente regresó al carrito (no se muestra en Mis pedidos)
     await pool.query('ALTER TABLE pedidos ADD COLUMN IF NOT EXISTS regresado_carrito BOOLEAN NOT NULL DEFAULT FALSE');
     if (!yaHabia.rows.length) await pool.query('UPDATE pedidos SET estado_notificado = estado');

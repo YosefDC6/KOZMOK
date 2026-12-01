@@ -28,6 +28,7 @@
 <script src="/js/layout.js"></script>
 <script src="/js/chatbot.js"></script>
 <script src="/js/comparar.js"></script>
+<script src="/js/materiales.js"></script>
 <script>
 const FILAS = [
     { k: 'precio',          label: 'Precio',        fmt: (p) => formatoMoneda(p.precio), mejor: 'min' },
@@ -38,6 +39,7 @@ const FILAS = [
     { k: 'almacenamiento',  label: 'Almacenamiento',fmt: (p) => p.almacenamiento || '—' },
     { k: 'tarjeta_grafica', label: 'Gráfica',       fmt: (p) => p.tarjeta_grafica || '—' },
     { k: 'pantalla',        label: 'Pantalla',      fmt: (p) => p.pantalla || '—' },
+    { k: 'materiales',      label: 'Material',      fmt: (p) => Materiales.texto(p.materiales) || '—' },
     { k: 'uso',             label: 'Usos',          fmt: (p) => (p.uso_recomendado || []).join(', ') || '—' },
     { k: 'stock',           label: 'Disponibilidad',fmt: (p) => existenciaDe(p).texto, mejor: 'max', num: (p) => p.stock },
     { k: 'rating',          label: 'Calificación',  fmt: (p) => (p._rating ? p._rating.toFixed(1) + ' / 5 (' + p._nres + ')' : 'Sin reseñas'), mejor: 'max', num: (p) => p._rating || 0 },

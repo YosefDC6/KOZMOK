@@ -26,6 +26,7 @@
 <script src="/js/layout.js"></script>
 <script src="/js/chatbot.js"></script>
 <script src="/js/cuenta.js"></script>
+<script src="/js/paqueterias.js"></script>
 <script>
 const FLUJO = ['confirmado', 'procesando', 'enviado', 'entregado'];
 const CANCELABLES = ['pendiente', 'confirmado'];
@@ -89,7 +90,39 @@ function rastreoPedido(p) {
                 </div>
             </div>`;
     }).join('');
-    return `<div class="rastreo">${pasos}</div><div class="rastreo-msg">${MSG_RASTREO[p.estado] || ''}</div>`;
+    return `<div class="rastreo">${pasos}</div><div class="rastreo-msg">${MSG_RASTREO[p.estado] || ''}</div>${guiaPedido(p)}`;
+}
+
+// Guía de envío: paquetería, número (con botón para copiarlo) y enlace a la
+// página de la paquetería para ver dónde viene el paquete.
+function guiaPedido(p) {
+    if (!p.numero_guia || !['enviado', 'entregado'].includes(p.estado)) return '';
+    const r = window.Paqueterias ? Paqueterias.rastreo(p.transportista, p.numero_guia) : { nombre: p.transportista || 'Paquetería', guia: p.numero_guia };
+    const ayuda = p.estado === 'entregado' ? ''
+        : r.directo ? 'Toca «Rastrear» para ver en la página de la paquetería dónde viene tu paquete.'
+        : r.url ? `Copia el número y pégalo en la página de rastreo de ${escHTML(r.nombre)}.`
+        : `Rastréalo con este número en la página de ${escHTML(r.nombre)}.`;
+    return `
+        <div class="guia-envio">
+            <span class="ge-ic">${icon('truck', 18)}</span>
+            <div class="ge-datos">
+                <div class="ge-paq">${escHTML(r.nombre)}</div>
+                <div class="ge-num">Guía <span class="mono">${escHTML(r.guia)}</span>
+                    <button class="btn btn-ghost btn-sm ge-copiar" data-g="${escHTML(r.guia)}" onclick="copiarGuia(this.dataset.g, this)" title="Copiar el número de guía">Copiar</button></div>
+                ${ayuda ? `<div class="ge-ayuda">${ayuda}</div>` : ''}
+            </div>
+            ${r.url ? `<a class="btn btn-primary btn-sm" href="${r.url}" target="_blank" rel="noopener">${r.directo ? 'Rastrear' : 'Ir a rastreo'}</a>` : ''}
+        </div>`;
+}
+async function copiarGuia(guia, btn) {
+    try { await navigator.clipboard.writeText(guia); }
+    catch {
+        const t = document.createElement('textarea'); t.value = guia; document.body.appendChild(t); t.select();
+        try { document.execCommand('copy'); } catch { /* sin portapapeles */ }
+        t.remove();
+    }
+    if (btn) { btn.textContent = 'Copiada'; setTimeout(() => { btn.textContent = 'Copiar'; }, 1600); }
+    toast('Número de guía copiado', 'ok');
 }
 
 function estrellas(n, editable, orderId, pid) {
@@ -134,9 +167,19 @@ montarCuenta('pedidos', async (panel, P) => {
         </div>`;
     }).join('');
 
-    // Enlace directo a un pedido:  /pedidos.html#p123  abre su detalle
+    // Enlace directo a un pedido:  /pedidos.html#p123  abre su detalle.
+    // /pedidos.html?pedido=123 (avisos de la campana y correos) lo lleva a
+    // la vista y lo resalta, con la guía de envío a la mano.
     const h = location.hash.match(/^#p(\d+)$/);
     if (h && document.getElementById('det-' + h[1])) detallePedido(Number(h[1]), true);
+    const pq = Number(new URLSearchParams(location.search).get('pedido'));
+    const filaPq = pq && document.getElementById('det-' + pq);
+    if (filaPq && !h) {
+        const fila = filaPq.closest('.order-row');
+        fila.classList.add('order-resaltado');
+        fila.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        setTimeout(() => fila.classList.remove('order-resaltado'), 2600);
+    }
     // Desde "Devoluciones" → "Solicitar": abre el pedido y el formulario.
     const dv = Number(new URLSearchParams(location.search).get('devolver'));
     if (dv && document.getElementById('det-' + dv)) {

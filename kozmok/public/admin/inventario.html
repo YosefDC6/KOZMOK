@@ -13,20 +13,26 @@
     <main class="admin-main">
         <div id="topbar"></div>
 
-        <div class="stat-grid" id="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))"></div>
-
         <div id="panel-stock-critico"></div>
 
         <div class="filters-bar">
             <input type="text" id="f-buscar" placeholder="Buscar producto…" oninput="renderTabla()" />
             <select id="f-categoria" onchange="renderTabla()"><option value="">Todas las categorías</option></select>
+            <select id="f-marca" onchange="renderTabla()"><option value="">Todas las marcas</option></select>
+            <select id="f-proveedor" onchange="renderTabla()"><option value="">Todos los proveedores</option></select>
+            <select id="f-material" onchange="renderTabla()"><option value="">Cualquier material</option></select>
             <select id="f-estado" onchange="renderTabla()">
                 <option value="">Todos los estados</option>
                 <option value="normal">Normal</option>
                 <option value="bajo">Stock bajo</option>
                 <option value="agotado">Agotado</option>
             </select>
+            <button class="btn btn-ghost btn-sm" onclick="limpiarFiltros()">Limpiar</button>
         </div>
+
+        <!-- Cifras del inventario: siguen los filtros de arriba -->
+        <div class="stat-grid" id="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))"></div>
+        <div class="card" id="valor-categorias" style="padding:14px 16px;margin-bottom:16px"></div>
 
         <div class="table-wrap">
             <table>
@@ -48,6 +54,7 @@
 <script src="/admin/js/permisos.js"></script>
 <script src="/admin/js/admin-layout.js"></script>
 <script src="/admin/js/scm-acciones.js"></script>
+<script src="/js/materiales.js"></script>
 <script>
 requireAuthAdmin();
 renderAdminSidebar('inventario');
@@ -81,22 +88,127 @@ async function cargar() {
     ]);
     INVENTARIO = productos.filter((p) => p.activo);
     CRITICOS = Object.fromEntries(metricas.inventario_critico.map((c) => [c.id, c]));
-    document.getElementById('f-categoria').innerHTML = '<option value="">Todas las categorías</option>' +
-        categorias.map((c) => `<option value="${c.id}">${c.nombre}</option>`).join('');
+    const opciones = (id, primera, pares) => {
+        const sel = document.getElementById(id), previo = sel.value;
+        sel.innerHTML = `<option value="">${primera}</option>` + pares.map(([v, t]) => `<option value="${escHTML(String(v))}">${escHTML(t)}</option>`).join('');
+        if ([...sel.options].some((o) => o.value === previo)) sel.value = previo;
+    };
+    opciones('f-categoria', 'Todas las categorías', categorias.map((c) => [c.id, c.nombre]));
+    opciones('f-marca', 'Todas las marcas', [...new Set(INVENTARIO.map((p) => p.marca).filter(Boolean))].sort((a, b) => a.localeCompare(b)).map((m) => [m, m]));
+    const provs = new Map(INVENTARIO.filter((p) => p.proveedor_id).map((p) => [p.proveedor_id, p.proveedor_nombre]));
+    opciones('f-proveedor', 'Todos los proveedores', [['-', 'Sin proveedor'], ...[...provs].sort((a, b) => String(a[1]).localeCompare(String(b[1])))]);
+    const mats = new Set(INVENTARIO.flatMap((p) => p.materiales || []));
+    opciones('f-material', 'Cualquier material', Materiales.LISTA.filter((m) => mats.has(m.id)).map((m) => [m.id, m.nombre]));
+    // Filtros que llegan en la dirección (?categoria=3&marca=Asus…)
+    if (!cargar._url) {
+        cargar._url = true;
+        const q = new URLSearchParams(location.search);
+        ['categoria', 'marca', 'proveedor', 'material', 'estado'].forEach((k) => { if (q.get(k)) document.getElementById('f-' + k).value = q.get(k); });
+        if (q.get('buscar')) document.getElementById('f-buscar').value = q.get('buscar');
+    }
+    renderAlerta(metricas.inventario_critico);
+    renderTabla();
+}
 
-    const unidades = INVENTARIO.reduce((a, p) => a + p.stock, 0);
-    const valor = INVENTARIO.reduce((a, p) => a + p.stock * Number(p.precio), 0);
-    const bajos = INVENTARIO.filter((p) => estadoDe(p) === 'bajo').length;
-    const agotados = INVENTARIO.filter((p) => estadoDe(p) === 'agotado').length;
+// Valor de cada producto en inventario: a precio de venta (lo que se
+// vendería) y a costo (lo que costó comprarlo). Sin costo capturado se
+// toma el precio de venta y se avisa cuántos son.
+const valorVenta = (p) => p.stock * Number(p.precio);
+const tieneCosto = (p) => p.costo_unitario !== null && p.costo_unitario !== undefined && p.costo_unitario !== '';
+const valorCosto = (p) => p.stock * Number(tieneCosto(p) ? p.costo_unitario : p.precio);
+
+function filtrar({ sinCategoria = false } = {}) {
+    const q = document.getElementById('f-buscar').value.trim().toLowerCase();
+    const cat = document.getElementById('f-categoria').value;
+    const marca = document.getElementById('f-marca').value;
+    const prov = document.getElementById('f-proveedor').value;
+    const mat = document.getElementById('f-material').value;
+    const est = document.getElementById('f-estado').value;
+    return INVENTARIO.filter((p) =>
+        (!q || `${p.nombre} ${p.marca || ''}`.toLowerCase().includes(q)) &&
+        (sinCategoria || !cat || String(p.categoria_id) === cat) &&
+        (!marca || p.marca === marca) &&
+        (!prov || (prov === '-' ? !p.proveedor_id : String(p.proveedor_id) === prov)) &&
+        (!mat || (p.materiales || []).includes(mat)) &&
+        (!est || estadoDe(p) === est));
+}
+function hayFiltros() {
+    return ['f-buscar', 'f-categoria', 'f-marca', 'f-proveedor', 'f-material', 'f-estado'].some((id) => document.getElementById(id).value);
+}
+function limpiarFiltros() {
+    ['f-buscar', 'f-categoria', 'f-marca', 'f-proveedor', 'f-material', 'f-estado'].forEach((id) => { document.getElementById(id).value = ''; });
+    renderTabla();
+}
+function verCategoria(id) { document.getElementById('f-categoria').value = id ? String(id) : ''; renderTabla(); }
+
+// Tarjetas con el total en dinero de lo que se ve (siguen los filtros).
+function renderTotales(lista) {
+    const unidades = lista.reduce((a, p) => a + p.stock, 0);
+    const venta = lista.reduce((a, p) => a + valorVenta(p), 0);
+    const costo = lista.reduce((a, p) => a + valorCosto(p), 0);
+    const sinCosto = lista.filter((p) => p.stock > 0 && !tieneCosto(p)).length;
+    const bajos = lista.filter((p) => estadoDe(p) === 'bajo').length;
+    const agotados = lista.filter((p) => estadoDe(p) === 'agotado').length;
+    const filtro = hayFiltros();
     document.getElementById('stat-grid').innerHTML = `
-        <div class="stat-card"><span class="kpi-ico">${icon('laptop', 17)}</span><div class="stat-label">Productos activos</div><div class="stat-value">${INVENTARIO.length}</div></div>
-        <div class="stat-card"><span class="kpi-ico">${icon('package', 17)}</span><div class="stat-label">Unidades en stock</div><div class="stat-value">${unidades}</div></div>
-        <div class="stat-card"><span class="kpi-ico">${icon('wallet', 17)}</span><div class="stat-label">Valor del inventario</div><div class="stat-value" style="font-size:1.35rem">${formatoMoneda(valor)}</div><div class="stat-sub">stock × precio</div></div>
+        <div class="stat-card"><span class="kpi-ico">${icon('laptop', 17)}</span><div class="stat-label">${filtro ? 'Productos con estos filtros' : 'Productos activos'}</div><div class="stat-value">${lista.length}</div>${filtro ? `<div class="stat-sub">de ${INVENTARIO.length} activos</div>` : ''}</div>
+        <div class="stat-card"><span class="kpi-ico">${icon('package', 17)}</span><div class="stat-label">Unidades en stock</div><div class="stat-value">${unidades.toLocaleString('es-MX')}</div></div>
+        <div class="stat-card"><span class="kpi-ico">${icon('wallet', 17)}</span><div class="stat-label">Valor a precio de venta</div><div class="stat-value" style="font-size:1.35rem">${formatoMoneda(venta)}</div><div class="stat-sub">stock × precio</div></div>
+        <div class="stat-card"><span class="kpi-ico">${icon('card', 17)}</span><div class="stat-label">Valor a costo</div><div class="stat-value" style="font-size:1.35rem">${formatoMoneda(costo)}</div><div class="stat-sub">${sinCosto ? `${sinCosto} sin costo capturado (a precio)` : 'stock × costo del proveedor'}</div></div>
+        <div class="stat-card"><span class="kpi-ico">${icon('tag', 17)}</span><div class="stat-label">Margen potencial</div><div class="stat-value" style="font-size:1.35rem;color:var(--success)">${formatoMoneda(venta - costo)}</div><div class="stat-sub">${venta ? Math.round((venta - costo) / venta * 100) + '% del valor de venta' : '—'}</div></div>
         <div class="stat-card"><span class="kpi-ico warn">${icon('alert', 17)}</span><div class="stat-label">Stock bajo</div><div class="stat-value" style="color:var(--warning)">${bajos}</div></div>
         <div class="stat-card"><span class="kpi-ico danger">${icon('x', 17)}</span><div class="stat-label">Agotados</div><div class="stat-value" style="color:var(--danger)">${agotados}</div></div>
     `;
-    renderAlerta(metricas.inventario_critico);
-    renderTabla();
+}
+
+// Valor del inventario por categoría (con los demás filtros: marca,
+// proveedor, material, estado y búsqueda). Clic en una fila filtra por ella.
+let DESGLOSE = [];
+function renderCategorias() {
+    const lista = filtrar({ sinCategoria: true });
+    const cat = document.getElementById('f-categoria').value;
+    const grupos = new Map();
+    lista.forEach((p) => {
+        const k = p.categoria_id || 0;
+        const g = grupos.get(k) || { id: k, nombre: p.categoria_nombre || 'Sin categoría', productos: 0, unidades: 0, venta: 0, costo: 0 };
+        g.productos++; g.unidades += p.stock; g.venta += valorVenta(p); g.costo += valorCosto(p);
+        grupos.set(k, g);
+    });
+    DESGLOSE = [...grupos.values()].sort((a, b) => b.venta - a.venta);
+    const total = DESGLOSE.reduce((a, g) => a + g.venta, 0);
+    const tot = DESGLOSE.reduce((a, g) => ({ productos: a.productos + g.productos, unidades: a.unidades + g.unidades, venta: a.venta + g.venta, costo: a.costo + g.costo }), { productos: 0, unidades: 0, venta: 0, costo: 0 });
+    const otros = ['f-buscar', 'f-marca', 'f-proveedor', 'f-material', 'f-estado'].some((id) => document.getElementById(id).value);
+    document.getElementById('valor-categorias').innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+            <div><strong>Valor del inventario por categoría</strong>
+                <div style="font-size:.8rem;color:var(--text-muted)">${otros ? 'Con los filtros elegidos (marca, proveedor, material, estado o búsqueda).' : 'Todo el inventario activo.'} Toca una categoría para ver sus productos.</div></div>
+            <button class="btn btn-outline btn-sm" onclick="exportarValor()" ${DESGLOSE.length ? '' : 'disabled'}>${icon('download', 14)} Exportar CSV</button>
+        </div>
+        ${DESGLOSE.length ? `<div class="table-wrap" style="margin:0"><table>
+            <thead><tr><th>Categoría</th><th>Productos</th><th>Unidades</th><th>Valor a precio de venta</th><th>Valor a costo</th><th style="width:22%">% del valor</th></tr></thead>
+            <tbody>${DESGLOSE.map((g) => {
+                const pct = total ? g.venta / total * 100 : 0;
+                const sel = cat && String(g.id) === cat;
+                return `<tr style="cursor:pointer;${sel ? 'background:color-mix(in srgb,var(--accent) 12%,transparent)' : ''}" onclick="verCategoria(${sel ? 0 : g.id})" title="${sel ? 'Quitar el filtro de categoría' : 'Ver solo ' + escHTML(g.nombre)}">
+                    <td>${escHTML(g.nombre)}${sel ? ' <span class="tag">filtrada</span>' : ''}</td>
+                    <td class="mono">${g.productos}</td>
+                    <td class="mono">${g.unidades.toLocaleString('es-MX')}</td>
+                    <td class="mono">${formatoMoneda(g.venta)}</td>
+                    <td class="mono">${formatoMoneda(g.costo)}</td>
+                    <td><div style="display:flex;align-items:center;gap:8px"><div style="flex:1;height:6px;border-radius:6px;background:var(--line)"><div style="width:${pct.toFixed(1)}%;height:100%;border-radius:6px;background:var(--accent)"></div></div><span class="mono" style="font-size:.78rem;min-width:42px;text-align:right">${pct.toFixed(1)}%</span></div></td>
+                </tr>`;
+            }).join('')}
+            <tr style="font-weight:700"><td>Total</td><td class="mono">${tot.productos}</td><td class="mono">${tot.unidades.toLocaleString('es-MX')}</td><td class="mono">${formatoMoneda(tot.venta)}</td><td class="mono">${formatoMoneda(tot.costo)}</td><td class="mono" style="font-size:.78rem">100%</td></tr>
+            </tbody></table></div>` : '<div style="color:var(--text-muted);font-size:.85rem">Ningún producto coincide con estos filtros.</div>'}`;
+}
+
+// CSV: el desglose por categoría y, abajo, cada producto de lo que se ve.
+function exportarValor() {
+    const filas = DESGLOSE.map((g) => ({ Tipo: 'Categoría', Nombre: g.nombre, Categoria: g.nombre, Marca: '', Proveedor: '', Material: '',
+        Productos: g.productos, Unidades: g.unidades, 'Valor venta': g.venta.toFixed(2), 'Valor costo': g.costo.toFixed(2) }));
+    filtrar().forEach((p) => filas.push({ Tipo: 'Producto', Nombre: p.nombre, Categoria: p.categoria_nombre || '', Marca: p.marca || '', Proveedor: p.proveedor_nombre || '',
+        Material: Materiales.texto(p.materiales), Productos: 1, Unidades: p.stock, 'Valor venta': valorVenta(p).toFixed(2), 'Valor costo': valorCosto(p).toFixed(2) }));
+    descargarCSV(`valor-inventario-${new Date().toISOString().slice(0, 10)}.csv`, filas);
 }
 
 function renderAlerta(criticos) {
@@ -137,24 +249,25 @@ function accionOC(p) {
 }
 
 function renderTabla() {
-    const q = document.getElementById('f-buscar').value.trim().toLowerCase();
-    const cat = document.getElementById('f-categoria').value;
-    const est = document.getElementById('f-estado').value;
-    const lista = INVENTARIO.filter((p) =>
-        (!q || `${p.nombre} ${p.marca || ''}`.toLowerCase().includes(q)) &&
-        (!cat || String(p.categoria_id) === cat) &&
-        (!est || estadoDe(p) === est));
+    const lista = filtrar();
+    renderTotales(lista);
+    renderCategorias();
+    // Los filtros quedan en la dirección (para compartir o volver).
+    const q = new URLSearchParams();
+    ['categoria', 'marca', 'proveedor', 'material', 'estado'].forEach((k) => { const v = document.getElementById('f-' + k).value; if (v) q.set(k, v); });
+    const b = document.getElementById('f-buscar').value.trim(); if (b) q.set('buscar', b);
+    history.replaceState(history.state, '', location.pathname + (q.toString() ? '?' + q : ''));
     document.getElementById('tabla-inventario').innerHTML = lista.length ? lista.map((p) => {
         const e = estadoDe(p);
         return `
         <tr style="cursor:pointer" onclick="verDetalle(${p.id})">
-            <td>${p.nombre}<div style="color:var(--text-muted);font-size:.78rem">${p.marca || ''}</div></td>
+            <td>${p.nombre}<div style="color:var(--text-muted);font-size:.78rem">${[p.marca, Materiales.texto(p.materiales)].filter(Boolean).join(' · ')}</div></td>
             <td>${p.categoria_nombre || '—'}</td>
             <td>${p.proveedor_nombre || '<span style="color:var(--text-muted)">sin asignar</span>'}</td>
             <td class="mono ${e === 'agotado' ? 'stock-out' : e === 'bajo' ? 'stock-low' : 'stock-ok'}">${p.stock}</td>
             <td class="mono">${p.stock_minimo}</td>
             <td>${pillEstado(e)}</td>
-            <td class="mono">${formatoMoneda(p.stock * Number(p.precio))}</td>
+            <td class="mono">${formatoMoneda(valorVenta(p))}${tieneCosto(p) ? `<div style="font-size:.74rem;color:var(--text-muted)">costo ${formatoMoneda(valorCosto(p))}</div>` : ''}</td>
             <td style="white-space:nowrap" onclick="event.stopPropagation()">
                 <button class="btn btn-outline btn-sm" onclick="verDetalle(${p.id})" title="Ver detalle">${icon('search', 14)}</button>
                 <button class="btn btn-ghost btn-sm" onclick="restock(${p.id})">Restock</button>
@@ -179,7 +292,7 @@ async function verDetalle(id) {
             <div class="stat-card"><div class="stat-label">Estado</div><div style="margin-top:8px">${pillEstado(e)}</div></div>
         </div>
         <p style="font-size:.85rem;margin:0 0 12px">
-            Proveedor: <strong>${p.proveedor_nombre || 'sin asignar'}</strong> · Estrategia: <strong>${p.restock === 'pull' ? 'Pull' : 'Push'}</strong> · Valor: <strong>${formatoMoneda(p.stock * Number(p.precio))}</strong>
+            Proveedor: <strong>${p.proveedor_nombre || 'sin asignar'}</strong> · Estrategia: <strong>${p.restock === 'pull' ? 'Pull' : 'Push'}</strong> · Valor: <strong>${formatoMoneda(valorVenta(p))}</strong>${tieneCosto(p) ? ` (a costo ${formatoMoneda(valorCosto(p))})` : ''}${(p.materiales || []).length ? ` · Material: <strong>${escHTML(Materiales.texto(p.materiales))}</strong>` : ''}
         </p>
         ${CRITICOS[id] ? `<div style="margin-bottom:12px">${accionOC(CRITICOS[id])}</div>` : ''}
         <h4 style="margin:0 0 6px">Últimos movimientos</h4>

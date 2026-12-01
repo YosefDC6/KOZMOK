@@ -152,9 +152,14 @@
                 <div class="field"><label>Usuario</label><input value="${(Sesion.usuario() || {}).nombre || ''}" disabled /></div>
             </div>
             <p style="font-size:.76rem;color:var(--text-muted);margin:0">El movimiento queda con tu nombre y no se puede borrar; un error se corrige con un movimiento contrario.
-                ${esAdmin ? '' : `Las salidas de ${UMBRAL.umbral_piezas} piezas o más, de ${formatoMoneda(UMBRAL.umbral_valor)} o más, o por robo, necesitan la aprobación de un administrador.`}</p>
+                ${esAdmin ? '' : `Las salidas de ${UMBRAL.umbral_piezas} piezas o más, de ${formatoMoneda(UMBRAL.umbral_valor)} o más, o por ${firmaTxt()}, necesitan la aprobación de un administrador.`}</p>
             <button class="btn btn-primary" style="width:100%;margin-top:12px" onclick="ScmAcciones._guardarMovimiento()">Registrar movimiento</button>`);
         motivos();
+    }
+    // "robo, siniestro, sorteo o donación" (motivos que siempre piden firma)
+    function firmaTxt() {
+        const n = (UMBRAL.con_firma || ['robo']).map((k) => ({ robo: 'robo', siniestro: 'siniestro', sorteo: 'sorteo', donacion: 'donación' }[k] || k));
+        return n.length > 1 ? n.slice(0, -1).join(', ') + ' o ' + n[n.length - 1] : n[0];
     }
     function motivos() {
         const t = document.querySelector('input[name="msa-tipo"]:checked').value;
@@ -186,6 +191,7 @@
         const t = document.querySelector('input[name="msa-tipo"]:checked').value;
         const obligatorio = t === 'salida' || ['otro', 'conteo'].includes($('msa-motivo').value);
         $('msa-detalle-lbl').textContent = obligatorio ? 'Detalle (obligatorio)' : 'Detalle (opcional)';
+        $('msa-detalle').placeholder = (UMBRAL.ayuda || {})[$('msa-motivo').value] || 'Qué pasó, folio de la factura, quién lo detectó…';
     }
     async function guardarMovimiento() {
         const body = {

@@ -40,11 +40,108 @@
 
     function cerrar() { overlay().classList.remove('open'); }
 
+    // Lista de paqueterías y enlaces de rastreo (la misma que usa la tienda).
+    function cargarPaqueterias() {
+        if (window.Paqueterias) return Promise.resolve();
+        return new Promise((ok) => {
+            const s = document.createElement('script');
+            s.src = '/js/paqueterias.js';
+            s.onload = ok; s.onerror = ok;
+            document.head.appendChild(s);
+        });
+    }
+    const esc = (t) => (window.escHTML ? escHTML(t) : String(t == null ? '' : t));
+
+    // Ventana para capturar la guía: paquetería (lista) + número.
+    // Devuelve { paqueteria, transportista, numero_guia } o null si se cancela.
+    async function pedirGuia({ titulo, okText = 'Guardar guía', requerida = true, d = {} }) {
+        await cargarPaqueterias();
+        const lista = (window.Paqueterias && Paqueterias.LISTA) || [{ id: 'otra', nombre: 'Otra paquetería' }];
+        const actual = window.Paqueterias ? Paqueterias.buscar(d.transportista) : null;
+        const sel = actual ? actual.id : '';
+        return new Promise((resolve) => {
+            const ov = document.createElement('div');
+            ov.className = 'confirm-overlay';
+            ov.innerHTML = `
+                <div class="confirm-box" style="max-width:420px;text-align:left">
+                    <p style="margin-bottom:12px">${titulo}</p>
+                    <label class="sim-lbl">Paquetería</label>
+                    <select class="pd-input" data-paq style="margin-bottom:10px">
+                        <option value="">Elige la paquetería…</option>
+                        ${lista.map((p) => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${p.nombre}</option>`).join('')}
+                    </select>
+                    <input class="pd-input" data-otra placeholder="Nombre de la paquetería" style="margin-bottom:10px;display:${sel === 'otra' ? 'block' : 'none'}" value="${sel === 'otra' ? esc(d.transportista || '') : ''}" maxlength="100" />
+                    <label class="sim-lbl">Número de guía</label>
+                    <input class="pd-input mono" data-guia placeholder="Ej. 8821340012" maxlength="50" value="${esc(d.numero_guia || '')}" />
+                    <div data-err style="color:var(--danger);font-size:.8rem;min-height:1.2em;margin:6px 0 10px"></div>
+                    <p style="font-size:.78rem;color:var(--text-muted);margin:0 0 14px">El cliente recibe la guía en su cuenta y por correo, con el enlace para rastrear su paquete.</p>
+                    <div class="confirm-actions">
+                        <button class="btn btn-outline btn-sm" data-x>Cancelar</button>
+                        <button class="btn btn-primary btn-sm" data-ok>${okText}</button>
+                    </div>
+                </div>`;
+            document.body.appendChild(ov);
+            requestAnimationFrame(() => ov.classList.add('open'));
+            const $ = (k) => ov.querySelector(`[data-${k}]`);
+            $('paq').addEventListener('change', () => { $('otra').style.display = $('paq').value === 'otra' ? 'block' : 'none'; });
+            setTimeout(() => (sel ? $('guia') : $('paq')).focus(), 50);
+            const cerrarV = (val) => { ov.classList.remove('open'); setTimeout(() => ov.remove(), 200); resolve(val); };
+            const ok = () => {
+                const paq = $('paq').value;
+                const guia = $('guia').value.replace(/[^A-Za-z0-9-]/g, '');
+                const otra = $('otra').value.trim();
+                const err = (m) => { $('err').textContent = m; };
+                if (!requerida && !paq && !guia) return cerrarV({ paqueteria: '', transportista: '', numero_guia: '' });
+                if (!paq) return err('Elige la paquetería');
+                if (paq === 'otra' && otra.length < 2) return err('Escribe el nombre de la paquetería');
+                if (guia.length < 6) return err('Escribe el número de guía completo (mínimo 6 caracteres)');
+                cerrarV({ paqueteria: paq, transportista: paq === 'otra' ? otra : '', numero_guia: guia });
+            };
+            $('ok').addEventListener('click', ok);
+            $('guia').addEventListener('keydown', (e) => { if (e.key === 'Enter') ok(); });
+            $('x').addEventListener('click', () => cerrarV(null));
+            ov.addEventListener('click', (e) => { if (e.target === ov) cerrarV(null); });
+        });
+    }
+
+    // Guía de envío en el gestor: paquetería, número, enlace de rastreo y
+    // botón para agregarla o corregirla mientras el pedido no se entrega.
+    function bloqueGuia(d, editable) {
+        if (d.estado === 'cancelado') return '';
+        const puedeEditar = editable && ['procesando', 'enviado'].includes(d.estado);
+        if (!d.numero_guia) {
+            if (!puedeEditar) return '';
+            return `<div class="pago-box" style="margin-top:0">
+                <h4>${ic('truck', 15)} Guía de envío</h4>
+                <div class="pb-sub">${d.estado === 'enviado' ? 'Este pedido salió sin guía: agrégala para que el cliente pueda rastrearlo.' : 'Puedes capturarla desde ahora; el cliente la recibe al marcar el pedido como enviado.'}</div>
+                <button class="btn btn-outline btn-sm" onclick="GestionPedido.guia()">${ic('plus', 14)} Agregar guía</button>
+            </div>`;
+        }
+        const ras = window.Paqueterias ? Paqueterias.rastreo(d.transportista, d.numero_guia) : null;
+        return `<div class="pago-box pagado" style="margin-top:0">
+            <h4>${ic('truck', 15)} Guía de envío</h4>
+            <div class="pb-sub" style="margin:0">${esc(d.transportista || 'Paquetería')} · <span class="mono">${esc(d.numero_guia)}</span>
+                ${ras && ras.url ? ` · <a href="${ras.url}" target="_blank" rel="noopener">${ras.directo ? 'Rastrear' : 'Página de rastreo'}</a>` : ''}</div>
+            ${puedeEditar ? `<button class="btn btn-ghost btn-sm" style="padding-left:0;margin-top:6px" onclick="GestionPedido.guia()">${ic('clipboard', 14)} Corregir guía</button>` : ''}
+        </div>`;
+    }
+
+    async function guia() {
+        const d = actual;
+        const datos = await pedirGuia({ titulo: `${d.numero_guia ? 'Corregir' : 'Agregar'} la guía de ${d.numero_orden}`, d });
+        if (!datos) return;
+        try {
+            const r = await api(`/admin/pedidos/${d.id}/guia`, { method: 'PUT', body: datos });
+            refrescar(r.message);
+        } catch (e) { toast(e.message, 'error'); }
+    }
+
     async function abrir(id, opciones = {}) {
         if (opciones.onCambio) onCambio = opciones.onCambio;
         try {
             actual = await api(`/admin/pedidos/${id}`);
         } catch (e) { toast(e.message, 'error'); return; }
+        await cargarPaqueterias();
         const el = overlay();
         pintar();
         el.classList.add('open');
@@ -158,6 +255,7 @@
             <label class="sim-lbl">Estado del pedido</label>
             ${pipeline(d, editable)}
             ${bloquePago(d, editable)}
+            ${bloqueGuia(d, editable)}
             <div class="table-wrap" style="margin-bottom:12px">
                 <table>
                     <thead><tr><th>Producto</th><th>Cant.</th><th>P. unit.</th><th>Subtotal</th><th title="Stock actual en el inventario (SCM)">Stock</th></tr></thead>
@@ -204,10 +302,15 @@
         // Los estados solo avanzan (control interno): no se "regresa" un envío.
         if (FLUJO.indexOf(destino) < FLUJO.indexOf(d.estado)) { toast(`Un pedido "${d.estado}" no puede regresar a "${destino}"`, 'warn'); return; }
         const body = { estado: destino };
-        if (destino === 'enviado') {
-            const guia = await pedirDato('Número de guía de la paquetería (opcional, el cliente lo recibe por correo):', { placeholder: 'Ej. DHL 8821340012', okText: 'Marcar enviado' });
-            if (guia === null) return;
-            body.numero_guia = guia.trim();
+        // Al enviarlo se captura la guía (obligatoria si va a una dirección):
+        // el cliente la recibe en su cuenta y por correo para rastrearlo.
+        if (destino === 'enviado' && !d.numero_guia) {
+            const datos = await pedirGuia({
+                titulo: d.direccion_envio ? `¿Con qué paquetería y guía sale ${d.numero_orden}?` : `Guía de ${d.numero_orden} (opcional: el pedido no tiene dirección de envío)`,
+                okText: 'Marcar enviado', requerida: !!d.direccion_envio, d,
+            });
+            if (!datos) return;
+            Object.assign(body, datos);
         }
         try {
             await api(`/admin/pedidos/${d.id}/estado`, { method: 'PUT', body });
@@ -258,5 +361,5 @@
         } catch (e) { el.innerHTML = `<p style="font-size:.8rem;color:var(--danger)">${e.message}</p>`; }
     }
 
-    window.GestionPedido = { abrir, cerrar, mover, cancelar, registrarPago: () => registrarPago(false), historial };
+    window.GestionPedido = { abrir, cerrar, mover, cancelar, guia, registrarPago: () => registrarPago(false), historial };
 })();

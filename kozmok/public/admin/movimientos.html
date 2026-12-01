@@ -19,8 +19,11 @@
                 <option value="entrada">Entradas</option>
                 <option value="salida">Salidas</option>
             </select>
-            <input type="text" id="f-producto" placeholder="Buscar producto…" oninput="aplicarFiltro()" />
+            <select id="f-motivo" onchange="renderTabla()"><option value="">Todos los motivos</option></select>
+            <input type="text" id="f-producto" placeholder="Buscar producto…" oninput="renderTabla()" />
         </div>
+
+        <div id="resumen-motivos"></div>
 
         <div class="table-wrap">
             <table>
@@ -56,11 +59,52 @@ function fechaCorta(f) {
     return new Date(f).toLocaleString('es-MX', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
+// Motivos de la misma lista que valida el servidor (sorteos, donaciones,
+// fallas, siniestros…). Los movimientos automáticos no llevan motivo_tipo.
+let MOTIVOS = { entrada: {}, salida: {} };
+const nombreMotivo = (m) => (m.motivo_tipo && (MOTIVOS[m.tipo] || {})[m.motivo_tipo]) || 'Automático (ventas, cancelaciones, reabasto)';
+function llenarMotivos() {
+    const sel = document.getElementById('f-motivo');
+    const t = document.getElementById('f-tipo').value;
+    const previo = sel.value;
+    const grupo = (tipo, titulo) => `<optgroup label="${titulo}">${Object.entries(MOTIVOS[tipo]).map(([k, v]) => `<option value="${tipo}:${k}">${v}</option>`).join('')}</optgroup>`;
+    sel.innerHTML = '<option value="">Todos los motivos</option><option value="auto">Automáticos (ventas, cancelaciones, reabasto)</option>'
+        + (!t || t === 'salida' ? grupo('salida', 'Salidas') : '') + (!t || t === 'entrada' ? grupo('entrada', 'Entradas') : '');
+    if ([...sel.options].some((o) => o.value === previo)) sel.value = previo;
+}
+
+// Resumen por motivo de lo que se ve: piezas y valor (a costo) de cada
+// situación, p. ej. cuánto se ha ido en sorteos, donaciones o siniestros.
+function renderResumen(lista) {
+    const grupos = {};
+    lista.filter((m) => !m.estado || m.estado === 'aplicado').forEach((m) => {
+        const k = m.tipo + ':' + (m.motivo_tipo || 'auto');
+        const g = grupos[k] || (grupos[k] = { tipo: m.tipo, nombre: nombreMotivo(m), piezas: 0, valor: 0, n: 0 });
+        g.piezas += Number(m.cantidad) || 0; g.valor += Number(m.valor) || 0; g.n++;
+    });
+    const filas = Object.values(grupos).sort((a, b) => (a.tipo === b.tipo ? b.valor - a.valor : a.tipo === 'salida' ? -1 : 1));
+    document.getElementById('resumen-motivos').innerHTML = filas.length ? `
+        <details class="card" style="padding:10px 14px;margin-bottom:14px" open>
+            <summary style="cursor:pointer;font-weight:600">Resumen por motivo <span style="color:var(--text-muted);font-weight:400;font-size:.84rem">(de los movimientos que se ven; valor a costo)</span></summary>
+            <div class="table-wrap" style="margin-top:8px"><table>
+                <thead><tr><th>Motivo</th><th>Tipo</th><th>Movimientos</th><th>Piezas</th><th>Valor</th></tr></thead>
+                <tbody>${filas.map((g) => `<tr>
+                    <td>${escHTML(g.nombre)}</td>
+                    <td><span class="estado-pill ${g.tipo === 'entrada' ? 'e-entregado' : 'e-cancelado'}">${g.tipo}</span></td>
+                    <td class="mono">${g.n}</td>
+                    <td class="mono">${g.tipo === 'entrada' ? '+' : '−'}${g.piezas.toLocaleString('es-MX')}</td>
+                    <td class="mono">${g.valor ? formatoMoneda(g.valor) : '—'}</td></tr>`).join('')}</tbody>
+            </table></div>
+        </details>` : '';
+}
+
 function renderTabla() {
     const filtroProducto = document.getElementById('f-producto').value.trim().toLowerCase();
-    const lista = filtroProducto
-        ? MOVIMIENTOS.filter((m) => (m.producto_nombre || '').toLowerCase().includes(filtroProducto))
-        : MOVIMIENTOS;
+    const fm = document.getElementById('f-motivo').value;
+    const lista = MOVIMIENTOS.filter((m) =>
+        (!filtroProducto || (m.producto_nombre || '').toLowerCase().includes(filtroProducto)) &&
+        (!fm || (fm === 'auto' ? !m.motivo_tipo : `${m.tipo}:${m.motivo_tipo}` === fm)));
+    renderResumen(lista);
 
     const yo = Sesion.usuario() || {};
     document.getElementById('tabla-movimientos').innerHTML = lista.length ? lista.map((m) => {
@@ -100,6 +144,7 @@ async function guardarFecha(id) {
     catch (e) { toast(e.message, 'error'); }
 }
 function aplicarFiltro() {
+    llenarMotivos();
     cargarMovimientos();
 }
 
@@ -114,7 +159,14 @@ async function cargarMovimientos() {
 // Mismo formulario que en Inventario (ver admin/js/scm-acciones.js).
 function abrirNuevoMovimiento() { ScmAcciones.nuevoMovimiento({ onListo: cargarMovimientos }); }
 
-cargarMovimientos();
+(async () => {
+    try { MOTIVOS = (await api('/admin/movimientos-inventario/motivos')).motivos; } catch { /* sin lista: solo se ve el texto */ }
+    llenarMotivos();
+    // Desde otra pantalla: ?motivo=salida:donacion abre ya filtrado.
+    const mURL = new URLSearchParams(location.search).get('motivo');
+    if (mURL) document.getElementById('f-motivo').value = mURL;
+    cargarMovimientos();
+})();
 </script>
 </body>
 </html>
