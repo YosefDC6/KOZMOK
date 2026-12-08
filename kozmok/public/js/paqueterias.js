@@ -34,11 +34,14 @@
 
     // Datos para mostrar el rastreo de una guía:
     // { paqueteria, nombre, guia, url, directo }  (directo = la guía ya va en el enlace)
-    function rastreo(transportista, guia) {
+    // urlPropia: página de rastreo que dio la paquetería al generar la guía
+    // (pedidos.rastreo_url); si viene, se usa en lugar de la de la lista.
+    function rastreo(transportista, guia, urlPropia) {
         const g = String(guia || '').trim();
         if (!g) return null;
         const p = buscar(transportista);
         const nombre = p && p.id !== 'otra' ? p.nombre : (String(transportista || '').trim() || 'la paquetería');
+        if (/^https:\/\//.test(urlPropia || '')) return { paqueteria: p ? p.id : 'otra', nombre, guia: g, url: urlPropia, directo: true };
         if (p && p.url) return { paqueteria: p.id, nombre, guia: g, url: p.url.replace('{guia}', encodeURIComponent(g)), directo: true };
         return { paqueteria: p ? p.id : 'otra', nombre, guia: g, url: (p && p.pagina) || null, directo: false };
     }

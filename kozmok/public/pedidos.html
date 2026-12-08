@@ -94,11 +94,13 @@ function rastreoPedido(p) {
 }
 
 // Guía de envío: paquetería, número (con botón para copiarlo) y enlace a la
-// página de la paquetería para ver dónde viene el paquete.
+// página de la paquetería para ver dónde viene el paquete. Si la guía la
+// generó la paquetería, además se ve su recorrido aquí mismo.
 function guiaPedido(p) {
     if (!p.numero_guia || !['enviado', 'entregado'].includes(p.estado)) return '';
-    const r = window.Paqueterias ? Paqueterias.rastreo(p.transportista, p.numero_guia) : { nombre: p.transportista || 'Paquetería', guia: p.numero_guia };
+    const r = window.Paqueterias ? Paqueterias.rastreo(p.transportista, p.numero_guia, p.rastreo_url) : { nombre: p.transportista || 'Paquetería', guia: p.numero_guia };
     const ayuda = p.estado === 'entregado' ? ''
+        : p.con_recorrido ? 'Toca «Ver recorrido» para ver por dónde va tu paquete.'
         : r.directo ? 'Toca «Rastrear» para ver en la página de la paquetería dónde viene tu paquete.'
         : r.url ? `Copia el número y pégalo en la página de rastreo de ${escHTML(r.nombre)}.`
         : `Rastréalo con este número en la página de ${escHTML(r.nombre)}.`;
@@ -111,8 +113,33 @@ function guiaPedido(p) {
                     <button class="btn btn-ghost btn-sm ge-copiar" data-g="${escHTML(r.guia)}" onclick="copiarGuia(this.dataset.g, this)" title="Copiar el número de guía">Copiar</button></div>
                 ${ayuda ? `<div class="ge-ayuda">${ayuda}</div>` : ''}
             </div>
-            ${r.url ? `<a class="btn btn-primary btn-sm" href="${r.url}" target="_blank" rel="noopener">${r.directo ? 'Rastrear' : 'Ir a rastreo'}</a>` : ''}
+            ${p.con_recorrido ? `<button class="btn btn-outline btn-sm" onclick="verRecorrido(${Number(p.id)}, this)">Ver recorrido</button>` : ''}
+            ${r.url ? `<a class="btn btn-primary btn-sm" href="${escHTML(r.url)}" target="_blank" rel="noopener">${r.directo ? 'Rastrear' : 'Ir a rastreo'}</a>` : ''}
+            <div class="ge-recorrido" id="recorrido-${Number(p.id)}" hidden></div>
         </div>`;
+}
+
+// Recorrido del paquete (eventos de la paquetería), del más reciente al primero.
+const fechaEnvio = (f) => (f ? formatoFechaHora(String(f).replace(' ', 'T')) : '');
+async function verRecorrido(id, btn) {
+    const el = document.getElementById(`recorrido-${id}`);
+    if (!el) return;
+    if (!el.hidden) { el.hidden = true; if (btn) btn.textContent = 'Ver recorrido'; return; }
+    el.hidden = false;
+    if (btn) btn.textContent = 'Ocultar recorrido';
+    el.innerHTML = '<p class="ge-ayuda">Consultando a la paquetería…</p>';
+    try {
+        const r = await api(`/pedidos/${id}/rastreo?actualizar=1`);
+        const ev = r.eventos || [];
+        el.innerHTML = `
+            <div class="ge-estado"><strong>${escHTML(r.estado || 'Guía creada')}</strong>${r.entrega_estimada ? ` · llega aprox. el ${formatoFecha(String(r.entrega_estimada).slice(0, 10))}` : ''}</div>
+            ${ev.length ? `<ol class="ge-eventos">${ev.map((e, i) => `
+                <li class="${i === 0 ? 'actual' : ''}"><span class="ge-ev">${escHTML(e.evento)}${e.descripcion ? ` — ${escHTML(e.descripcion)}` : ''}</span>
+                    <span class="ge-ev-meta">${fechaEnvio(e.fecha)}${e.lugar ? ' · ' + escHTML(e.lugar) : ''}</span></li>`).join('')}</ol>`
+            : '<p class="ge-ayuda">Todavía no hay movimientos: el primero aparece cuando la paquetería recoge tu paquete.</p>'}`;
+    } catch (e) {
+        el.innerHTML = `<p class="ge-ayuda">${escHTML(e.message)}</p>`;
+    }
 }
 async function copiarGuia(guia, btn) {
     try { await navigator.clipboard.writeText(guia); }

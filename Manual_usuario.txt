@@ -671,6 +671,11 @@ Seguridad de sesion  (Etapa 5, detalle en 4.16 y en SEGURIDAD.md)
         "Rastrear mi paquete". Si el equipo la agrega o corrige despues,
         llega otro aviso y otro correo. Los avisos de la campana abren
         Mis pedidos con ese pedido resaltado (pedidos.html?pedido=<id>).
+      - RECORRIDO DEL PAQUETE: si la guia la genero la paqueteria (ver 4.8),
+        aparece "Ver recorrido": el estado del envio (Guia creada, En
+        camino, En reparto, Entregado...), la fecha estimada de llegada y
+        cada movimiento con fecha y lugar, del mas reciente al primero.
+        "Rastrear" abre la pagina de rastreo que dio la paqueteria.
       - "Ver detalle" abre productos, importes y forma de pago.
       - "Comprobante" / "Ficha de pago" abre el recibo del pedido.
       - En pedidos con pago pendiente: boton "Ya realice el pago".
@@ -1175,12 +1180,38 @@ NAVEGACION RAPIDA EN EL PANEL
              - Al pasar a "Enviado" se abre la ventana de GUIA: paqueteria
                (lista) y numero de guia. Es obligatoria si el pedido tiene
                direccion de envio, porque el cliente la recibe en su cuenta
-               y por correo para rastrear su paquete.
+               y por correo para rastrear su paquete. Con Envia.com
+               configurado, arriba aparece "Generar la guia con la
+               paqueteria" (ver abajo).
         * Bloque GUIA DE ENVIO: paqueteria, numero y enlace de rastreo.
-          En Procesando se puede capturar antes ("Agregar guia") y en
+          En Procesando se puede capturar antes ("Capturar a mano") y en
           Enviado se corrige ("Corregir guia"); si el pedido ya va en
           camino, el cliente recibe el aviso y el correo con la guia
           nueva. Queda en los procesos internos y en la auditoria.
+        * GENERAR LA GUIA CON LA PAQUETERIA (Envia.com; en Confirmado o
+          Procesando, o en Enviado si salio sin guia):
+             1. Destino: se llena con el cliente y la direccion del pedido
+                (si es una direccion guardada, campo por campo). Al
+                escribir el codigo postal se llenan la ciudad y el estado
+                y la colonia ofrece las de ese CP. Telefono de 10 digitos.
+             2. Caja: peso y medidas (por defecto las del .env,
+                ENVIA_PAQUETE_*); el contenido y el valor declarado salen
+                del pedido.
+             3. "Cotizar": precio y tiempo de entrega de cada paqueteria
+                (ENVIA_PAQUETERIAS), de la mas barata a la mas cara; las
+                que no llegan a ese destino se listan aparte.
+             4. Elegir servicio -> "Generar guia": queda el numero de guia
+                en el pedido y el boton "Etiqueta (PDF)" para imprimirla y
+                pegarla en la caja.
+          Con guia generada, el bloque muestra servicio y costo, la
+          etiqueta, "Recorrido del paquete" (consulta a la paqueteria) y
+          "Cancelar guia" (solo antes de que el pedido salga: Confirmado
+          o Procesando). Una guia generada no se corrige a mano: se
+          cancela y se genera o captura otra. Si se cancela el pedido, su
+          guia se cancela sola en la paqueteria.
+          El recorrido se pide a la paqueteria como mucho cada 10 minutos
+          por guia (o al abrirlo). En modo sandbox las guias no se cobran
+          ni se recogen, asi que su recorrido casi no avanza de "Guia creada".
         * "Cancelar pedido" (solo Pendiente, Confirmado o Procesando): en
           una sola transaccion regresa el stock con su movimiento de
           entrada ("Cancelacion de pedido ..."), cancela las garantias,
@@ -2425,6 +2456,12 @@ Endpoints utiles
    POST /api/pagos/procesar               compra completa (igual que POST /api/pedidos)
    GET  /api/pagos/:id                    pago + pedido (dueno o equipo)
    GET  /api/admin/pagos                  listado y totales de pagos
+   GET  /api/admin/pedidos/:id/envia      datos para generar la guia (destino, caja, guia activa)
+   POST /api/admin/pedidos/:id/envia/cotizar   {destino, paquete} -> opciones por paqueteria
+   POST /api/admin/pedidos/:id/envia/generar   {destino, paquete, carrier, servicio}
+   POST /api/admin/pedidos/:id/envia/cancelar  cancela la guia generada
+   GET  /api/admin/envios/cp/:cp           ciudad, estado y colonias de un CP
+   GET  /api/pedidos/:id/rastreo           recorrido del paquete (cliente dueno o equipo)
    POST /api/carrito/agregar   GET /api/carrito/:cliente_id
    PUT  /api/carrito/item/:id  DELETE /api/carrito/item/:id
    DELETE /api/carrito/vaciar/:cliente_id

@@ -6,7 +6,8 @@
 //   - registro del pago,
 //   - datos e historial del cliente (CRM),
 //   - partidas con su stock actual y los movimientos de inventario (SCM),
-//   - procesos internos de la orden (bitácora del ERP).
+//   - procesos internos de la orden (bitácora del ERP),
+//   - guía de envío: capturada a mano o generada con la paquetería (Envia.com).
 // Uso:  GestionPedido.abrir(id, { onCambio: () => recargarListado() })
 
 (function () {
@@ -56,6 +57,7 @@
     // Devuelve { paqueteria, transportista, numero_guia } o null si se cancela.
     async function pedirGuia({ titulo, okText = 'Guardar guía', requerida = true, d = {} }) {
         await cargarPaqueterias();
+        const conEnvia = puedeGenerar(d);
         const lista = (window.Paqueterias && Paqueterias.LISTA) || [{ id: 'otra', nombre: 'Otra paquetería' }];
         const actual = window.Paqueterias ? Paqueterias.buscar(d.transportista) : null;
         const sel = actual ? actual.id : '';
@@ -65,6 +67,8 @@
             ov.innerHTML = `
                 <div class="confirm-box" style="max-width:420px;text-align:left">
                     <p style="margin-bottom:12px">${titulo}</p>
+                    ${conEnvia ? `<button class="btn btn-primary btn-sm" data-gen style="width:100%;margin-bottom:6px">${ic('truck', 14)} Generar la guía con la paquetería</button>
+                        <p style="font-size:.76rem;color:var(--text-muted);margin:0 0 12px;text-align:center">Cotiza, elige servicio e imprime la etiqueta. O captúrala a mano:</p>` : ''}
                     <label class="sim-lbl">Paquetería</label>
                     <select class="pd-input" data-paq style="margin-bottom:10px">
                         <option value="">Elige la paquetería…</option>
@@ -101,29 +105,57 @@
             $('guia').addEventListener('keydown', (e) => { if (e.key === 'Enter') ok(); });
             $('x').addEventListener('click', () => cerrarV(null));
             ov.addEventListener('click', (e) => { if (e.target === ov) cerrarV(null); });
+            if (conEnvia) $('gen').addEventListener('click', async () => {
+                ov.style.display = 'none';
+                const hecho = await generarGuia(d);
+                if (hecho) return cerrarV({ generada: true });
+                ov.style.display = '';
+            });
         });
     }
 
     // Guía de envío en el gestor: paquetería, número, enlace de rastreo y
     // botón para agregarla o corregirla mientras el pedido no se entrega.
+    // Si la generó la paquetería: servicio, costo, etiqueta y recorrido.
     function bloqueGuia(d, editable) {
         if (d.estado === 'cancelado') return '';
         const puedeEditar = editable && ['procesando', 'enviado'].includes(d.estado);
+        const gen = editable && puedeGenerar(d);
+        const env = d.envia && d.envia.envio;
         if (!d.numero_guia) {
-            if (!puedeEditar) return '';
+            if (!puedeEditar && !gen) return '';
             return `<div class="pago-box" style="margin-top:0">
                 <h4>${ic('truck', 15)} Guía de envío</h4>
-                <div class="pb-sub">${d.estado === 'enviado' ? 'Este pedido salió sin guía: agrégala para que el cliente pueda rastrearlo.' : 'Puedes capturarla desde ahora; el cliente la recibe al marcar el pedido como enviado.'}</div>
-                <button class="btn btn-outline btn-sm" onclick="GestionPedido.guia()">${ic('plus', 14)} Agregar guía</button>
+                <div class="pb-sub">${d.estado === 'enviado' ? 'Este pedido salió sin guía: agrégala para que el cliente pueda rastrearlo.' : 'Puedes tenerla lista desde ahora; el cliente la recibe al marcar el pedido como enviado.'}</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                    ${gen ? `<button class="btn btn-primary btn-sm" onclick="GestionPedido.generar()">${ic('truck', 14)} Generar con la paquetería</button>` : ''}
+                    ${puedeEditar ? `<button class="btn btn-outline btn-sm" onclick="GestionPedido.guia()">${ic('plus', 14)} Capturar a mano</button>` : ''}
+                </div>
             </div>`;
         }
-        const ras = window.Paqueterias ? Paqueterias.rastreo(d.transportista, d.numero_guia) : null;
+        const ras = window.Paqueterias ? Paqueterias.rastreo(d.transportista, d.numero_guia, d.rastreo_url) : null;
+        const cancelable = editable && env && ['confirmado', 'procesando'].includes(d.estado);
         return `<div class="pago-box pagado" style="margin-top:0">
             <h4>${ic('truck', 15)} Guía de envío</h4>
-            <div class="pb-sub" style="margin:0">${esc(d.transportista || 'Paquetería')} · <span class="mono">${esc(d.numero_guia)}</span>
-                ${ras && ras.url ? ` · <a href="${ras.url}" target="_blank" rel="noopener">${ras.directo ? 'Rastrear' : 'Página de rastreo'}</a>` : ''}</div>
-            ${puedeEditar ? `<button class="btn btn-ghost btn-sm" style="padding-left:0;margin-top:6px" onclick="GestionPedido.guia()">${ic('clipboard', 14)} Corregir guía</button>` : ''}
+            <div class="pb-sub" style="margin:0">${esc(d.transportista || 'Paquetería')}${env && env.servicio ? ` · ${esc(env.servicio)}` : ''} · <span class="mono">${esc(d.numero_guia)}</span>
+                ${ras && ras.url ? ` · <a href="${esc(ras.url)}" target="_blank" rel="noopener">${ras.directo ? 'Rastrear' : 'Página de rastreo'}</a>` : ''}
+                ${env && env.costo != null ? `<span style="display:block;font-size:.76rem;margin-top:2px">Generada el ${formatoFecha(env.fecha)} · costo de la guía ${formatoMoneda(env.costo)}</span>` : ''}</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+                ${env && env.etiqueta_url ? `<a class="btn btn-outline btn-sm" href="${esc(env.etiqueta_url)}" target="_blank" rel="noopener">${ic('download', 14)} Etiqueta (PDF)</a>` : ''}
+                ${env ? `<button class="btn btn-ghost btn-sm" onclick="GestionPedido.recorrido()">${ic('pin', 14)} Recorrido del paquete</button>` : ''}
+                ${puedeEditar && !env ? `<button class="btn btn-ghost btn-sm" style="padding-left:0" onclick="GestionPedido.guia()">${ic('clipboard', 14)} Corregir guía</button>` : ''}
+                ${cancelable ? `<button class="btn btn-ghost btn-sm" style="color:var(--danger)" onclick="GestionPedido.cancelarGuia()">Cancelar guía</button>` : ''}
+            </div>
+            <div id="mgp-recorrido"></div>
         </div>`;
+    }
+
+    // ¿Se puede generar la guía con la paquetería? (servidor configurado,
+    // pedido pagado con dirección y sin guía generada).
+    function puedeGenerar(d) {
+        const e = d && d.envia;
+        return !!(e && e.activo && !e.envio && d.direccion_envio && d.pago_estado === 'pagado'
+            && ['confirmado', 'procesando'].concat(d.numero_guia ? [] : ['enviado']).includes(d.estado));
     }
 
     async function guia() {
@@ -139,7 +171,12 @@
     async function abrir(id, opciones = {}) {
         if (opciones.onCambio) onCambio = opciones.onCambio;
         try {
-            actual = await api(`/admin/pedidos/${id}`);
+            const [pedido, infoEnvia] = await Promise.all([
+                api(`/admin/pedidos/${id}`),
+                api(`/admin/pedidos/${id}/envia`).catch(() => null),
+            ]);
+            actual = pedido;
+            actual.envia = infoEnvia;
         } catch (e) { toast(e.message, 'error'); return; }
         await cargarPaqueterias();
         const el = overlay();
@@ -310,7 +347,7 @@
                 okText: 'Marcar enviado', requerida: !!d.direccion_envio, d,
             });
             if (!datos) return;
-            Object.assign(body, datos);
+            if (!datos.generada) Object.assign(body, datos);
         }
         try {
             await api(`/admin/pedidos/${d.id}/estado`, { method: 'PUT', body });
@@ -361,5 +398,175 @@
         } catch (e) { el.innerHTML = `<p style="font-size:.8rem;color:var(--danger)">${e.message}</p>`; }
     }
 
-    window.GestionPedido = { abrir, cerrar, mover, cancelar, guia, registrarPago: () => registrarPago(false), historial };
+    // ---------- Guía con la paquetería (Envia.com) ----------
+    // Ventana: destino (con autollenado por código postal), caja, cotización
+    // con varias paqueterías y generación de la guía con su etiqueta PDF.
+    // Devuelve true si se generó.
+    async function generarGuia(d) {
+        let info = d.envia;
+        try { info = await api(`/admin/pedidos/${d.id}/envia`); } catch (e) { if (!info) { toast(e.message, 'error'); return false; } }
+        if (!info.activo) { toast(`Las guías automáticas no están configuradas (falta en el .env: ${info.faltantes.join(', ')})`, 'warn'); return false; }
+        const t = info.destino || {};
+        const k = info.paquete || {};
+        const campo = (id, etq, val, extra = '') => `<div><label class="sim-lbl">${etq}</label><input class="pd-input" data-f="${id}" value="${esc(val == null ? '' : val)}" ${extra} /></div>`;
+        return new Promise((resolve) => {
+            const ov = document.createElement('div');
+            ov.className = 'confirm-overlay';
+            ov.innerHTML = `
+                <div class="confirm-box" style="max-width:600px;text-align:left;max-height:calc(100vh - 40px);overflow:auto">
+                    <p style="margin-bottom:4px;font-weight:600">${ic('truck', 16)} Guía de envío de ${esc(d.numero_orden)}</p>
+                    <p style="font-size:.78rem;color:var(--text-muted);margin:0 0 12px">Revisa el destino y la caja, cotiza y elige el servicio.</p>
+                    <label class="sim-lbl" style="font-weight:600;color:var(--text)">Destino</label>
+                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 10px;margin-bottom:10px">
+                        ${campo('nombre', 'Recibe', t.nombre, 'maxlength="80"')}
+                        ${campo('telefono', 'Teléfono (10 dígitos)', t.telefono, 'maxlength="15" inputmode="tel"')}
+                        ${campo('calle', 'Calle', t.calle, 'maxlength="120"')}
+                        ${campo('numero', 'Número exterior', t.numero, 'maxlength="20"')}
+                        ${campo('cp', 'Código postal', t.cp, 'maxlength="5" inputmode="numeric"')}
+                        ${campo('colonia', 'Colonia', t.colonia, 'maxlength="100" list="gg-colonias"')}
+                        ${campo('ciudad', 'Ciudad o municipio', t.ciudad, 'maxlength="80"')}
+                        <div><label class="sim-lbl">Estado</label><select class="pd-input" data-f="estado">
+                            <option value="">Elige…</option>
+                            ${(info.estados || []).map((e) => `<option value="${e.codigo}" ${e.codigo === t.estado ? 'selected' : ''}>${esc(e.nombre)}</option>`).join('')}
+                        </select></div>
+                        <div style="grid-column:1/-1">${campo('referencias', 'Referencias (interior, entre calles…)', t.referencias, 'maxlength="120"').replace(/^<div>|<\/div>$/g, '')}</div>
+                    </div>
+                    <datalist id="gg-colonias"></datalist>
+                    <label class="sim-lbl" style="font-weight:600;color:var(--text)">Caja</label>
+                    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px 10px;margin-bottom:4px">
+                        ${campo('peso', 'Peso (kg)', k.peso, 'type="number" min="0.1" step="0.1"')}
+                        ${campo('largo', 'Largo (cm)', k.largo, 'type="number" min="1"')}
+                        ${campo('ancho', 'Ancho (cm)', k.ancho, 'type="number" min="1"')}
+                        ${campo('alto', 'Alto (cm)', k.alto, 'type="number" min="1"')}
+                    </div>
+                    <p style="font-size:.76rem;color:var(--text-muted);margin:0 0 12px">Contenido: ${esc(info.contenido)} · valor declarado ${formatoMoneda(info.valor)}</p>
+                    <button class="btn btn-outline btn-sm" data-cotizar style="width:100%">${ic('search', 14)} Cotizar con ${esc((info.paqueterias || []).map((p) => p.nombre).join(', '))}</button>
+                    <div data-opciones style="margin-top:10px"></div>
+                    <div data-err style="color:var(--danger);font-size:.8rem;min-height:1.2em;margin:6px 0 10px"></div>
+                    <div class="confirm-actions">
+                        <button class="btn btn-outline btn-sm" data-x>Cancelar</button>
+                        <button class="btn btn-primary btn-sm" data-ok disabled>Generar guía</button>
+                    </div>
+                </div>`;
+            document.body.appendChild(ov);
+            requestAnimationFrame(() => ov.classList.add('open'));
+            const $ = (k2) => ov.querySelector(`[data-${k2}]`);
+            const f = (n) => ov.querySelector(`[data-f="${n}"]`);
+            const err = (m) => { $('err').textContent = m || ''; };
+            const cerrarV = (val) => { ov.classList.remove('open'); setTimeout(() => ov.remove(), 200); resolve(val); };
+            let opciones = [];
+            const datos = () => ({
+                destino: Object.fromEntries(['nombre', 'telefono', 'calle', 'numero', 'cp', 'colonia', 'ciudad', 'estado', 'referencias'].map((n) => [n, f(n).value.trim()])),
+                paquete: Object.fromEntries(['peso', 'largo', 'ancho', 'alto'].map((n) => [n, Number(f(n).value)])),
+            });
+            // Si cambia el destino o la caja, la cotización anterior ya no vale.
+            const invalidar = () => { if (opciones.length) { opciones = []; $('opciones').innerHTML = ''; $('ok').disabled = true; } };
+            ov.querySelectorAll('[data-f]').forEach((el) => el.addEventListener('input', invalidar));
+
+            // Código postal → ciudad, estado y colonias.
+            let cpConsultado = '';
+            async function llenarCP() {
+                const cp = f('cp').value.replace(/\D/g, '');
+                if (cp.length !== 5 || cp === cpConsultado) return;
+                cpConsultado = cp;
+                try {
+                    const z = await api(`/admin/envios/cp/${cp}`);
+                    if (z.ciudad) f('ciudad').value = z.ciudad;
+                    if (z.estado) f('estado').value = z.estado;
+                    document.getElementById('gg-colonias').innerHTML = (z.colonias || []).map((c) => `<option value="${esc(c)}">`).join('');
+                    if (!f('colonia').value && z.colonias && z.colonias.length === 1) f('colonia').value = z.colonias[0];
+                    err('');
+                } catch (e) { err(e.message); }
+            }
+            f('cp').addEventListener('input', llenarCP);
+            if (/^\d{5}$/.test(t.cp || '') && (!t.ciudad || !t.estado)) llenarCP();
+
+            $('cotizar').addEventListener('click', async () => {
+                err('');
+                const b = $('cotizar');
+                b.disabled = true; b.textContent = 'Cotizando…';
+                try {
+                    const r = await api(`/admin/pedidos/${d.id}/envia/cotizar`, { method: 'POST', body: datos() });
+                    opciones = r.opciones;
+                    $('opciones').innerHTML = `
+                        <div style="display:flex;flex-direction:column;gap:6px">${opciones.map((o, i) => `
+                            <label style="display:flex;gap:10px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:8px;cursor:pointer">
+                                <input type="radio" name="gg-op" value="${i}" />
+                                <span style="flex:1"><strong>${esc(o.paqueteria)}</strong> · ${esc(o.descripcion)}
+                                    ${o.entrega ? `<span style="display:block;font-size:.76rem;color:var(--text-muted)">${esc(o.entrega)}</span>` : ''}</span>
+                                <span class="mono">${formatoMoneda(o.precio)}</span>
+                            </label>`).join('')}</div>
+                        ${r.sin_servicio && r.sin_servicio.length ? `<p style="font-size:.74rem;color:var(--text-muted);margin:6px 0 0">Sin servicio a este destino: ${r.sin_servicio.map((x) => esc(x.paqueteria)).join(', ')}.</p>` : ''}`;
+                    ov.querySelectorAll('input[name="gg-op"]').forEach((el) => el.addEventListener('change', () => { $('ok').disabled = false; }));
+                } catch (e) { err(e.message); }
+                b.disabled = false; b.innerHTML = `${ic('search', 14)} Cotizar de nuevo`;
+            });
+
+            $('ok').addEventListener('click', async () => {
+                const sel = ov.querySelector('input[name="gg-op"]:checked');
+                if (!sel) return err('Elige un servicio');
+                const o = opciones[Number(sel.value)];
+                const b = $('ok');
+                b.disabled = true; b.textContent = 'Generando…';
+                err('');
+                try {
+                    const r = await api(`/admin/pedidos/${d.id}/envia/generar`, { method: 'POST',
+                        body: { ...datos(), carrier: o.carrier, servicio: o.servicio, servicio_nombre: o.descripcion } });
+                    toast(r.message, 'ok');
+                    ov.querySelector('.confirm-box').innerHTML = `
+                        <p style="margin-bottom:6px;font-weight:600">${ic('check', 16)} Guía lista</p>
+                        <p style="margin-bottom:14px">${esc(r.transportista)} · <span class="mono">${esc(r.numero_guia)}</span>${r.costo != null ? ` · ${formatoMoneda(r.costo)}` : ''}</p>
+                        <p style="font-size:.8rem;color:var(--text-muted);margin-bottom:14px">Imprime la etiqueta y pégala en la caja. El cliente recibe la guía cuando el pedido se marca como enviado.</p>
+                        <div class="confirm-actions">
+                            ${r.etiqueta_url ? `<a class="btn btn-outline btn-sm" href="${esc(r.etiqueta_url)}" target="_blank" rel="noopener">${ic('download', 14)} Etiqueta (PDF)</a>` : ''}
+                            <button class="btn btn-primary btn-sm" data-listo>Listo</button>
+                        </div>`;
+                    ov.querySelector('[data-listo]').addEventListener('click', () => cerrarV(true));
+                    ov.onclick = (e) => { if (e.target === ov) cerrarV(true); };
+                } catch (e) {
+                    err(e.message);
+                    b.disabled = false; b.textContent = 'Generar guía';
+                }
+            });
+            $('x').addEventListener('click', () => cerrarV(false));
+            ov.onclick = (e) => { if (e.target === ov) cerrarV(false); };
+        });
+    }
+
+    async function cancelarGuia() {
+        const d = actual;
+        if (!(await confirmar(`¿Cancelar la guía ${d.numero_guia} de ${d.transportista}? La paquetería ya no la recoge y el pedido queda sin guía.`, { okText: 'Cancelar guía', peligro: true }))) return;
+        try {
+            const r = await api(`/admin/pedidos/${d.id}/envia/cancelar`, { method: 'POST' });
+            refrescar(r.message);
+        } catch (e) { toast(e.message, 'error'); }
+    }
+
+    // Recorrido del paquete según la paquetería (se abre y cierra).
+    async function recorrido() {
+        const el = document.getElementById('mgp-recorrido');
+        if (!el) return;
+        if (el.innerHTML) { el.innerHTML = ''; return; }
+        el.innerHTML = '<p style="font-size:.8rem;color:var(--text-muted);margin:8px 0 0">Consultando a la paquetería…</p>';
+        try {
+            const r = await api(`/admin/pedidos/${actual.id}/rastreo?actualizar=1`);
+            el.innerHTML = htmlRecorrido(r);
+        } catch (e) { el.innerHTML = `<p style="font-size:.8rem;color:var(--danger);margin:8px 0 0">${esc(e.message)}</p>`; }
+    }
+    const fechaEnvio = (f) => (f ? formatoFechaHora(String(f).replace(' ', 'T')) : '');
+    function htmlRecorrido(r) {
+        if (!r || !r.con_recorrido) return '';
+        const ev = r.eventos || [];
+        return `<div style="margin-top:10px;font-size:.82rem">
+            <div><strong>${esc(r.estado || 'Guía creada')}</strong>${r.entrega_estimada ? ` · entrega estimada ${formatoFecha(String(r.entrega_estimada).slice(0, 10))}` : ''}</div>
+            ${ev.length ? `<ol style="list-style:none;margin:6px 0 0;padding:0">${ev.map((e) => `
+                <li style="padding:5px 0;border-bottom:1px solid var(--line)">${esc(e.evento)}${e.descripcion ? ` — ${esc(e.descripcion)}` : ''}
+                    <span style="display:block;font-size:.74rem;color:var(--text-muted)">${fechaEnvio(e.fecha)}${e.lugar ? ' · ' + esc(e.lugar) : ''}</span></li>`).join('')}</ol>`
+            : '<p style="color:var(--text-muted);margin:4px 0 0">Todavía no hay movimientos: el primero aparece cuando la paquetería recoge el paquete.</p>'}
+            ${r.actualizado ? `<div style="font-size:.72rem;color:var(--text-muted);margin-top:4px">Consultado ${formatoFechaHora(r.actualizado)}</div>` : ''}
+        </div>`;
+    }
+
+    window.GestionPedido = { abrir, cerrar, mover, cancelar, guia, registrarPago: () => registrarPago(false), historial,
+        generar: async () => { if (await generarGuia(actual)) refrescar(); }, cancelarGuia, recorrido };
 })();
