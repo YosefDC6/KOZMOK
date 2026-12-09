@@ -126,7 +126,8 @@
             if (!puedeEditar && !gen) return '';
             return `<div class="pago-box" style="margin-top:0">
                 <h4>${ic('truck', 15)} Guía de envío</h4>
-                <div class="pb-sub">${d.estado === 'enviado' ? 'Este pedido salió sin guía: agrégala para que el cliente pueda rastrearlo.' : 'Puedes tenerla lista desde ahora; el cliente la recibe al marcar el pedido como enviado.'}</div>
+                <div class="pb-sub">${d.estado === 'enviado' ? 'Este pedido salió sin guía: agrégala para que el cliente pueda rastrearlo.' : 'Puedes tenerla lista desde ahora; el cliente la recibe al marcar el pedido como enviado.'}
+                    ${d.envio_servicio_nombre ? `<span style="display:block;margin-top:4px">El cliente eligió <strong>${esc(d.envio_servicio_nombre)}</strong>${d.envio_entrega ? ` (${esc(d.envio_entrega)})` : ''}${d.envio_sucursal ? ' · recoge en sucursal' : ''}.</span>` : ''}</div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap">
                     ${gen ? `<button class="btn btn-primary btn-sm" onclick="GestionPedido.generar()">${ic('truck', 14)} Generar con la paquetería</button>` : ''}
                     ${puedeEditar ? `<button class="btn btn-outline btn-sm" onclick="GestionPedido.guia()">${ic('plus', 14)} Capturar a mano</button>` : ''}
@@ -407,7 +408,8 @@
         try { info = await api(`/admin/pedidos/${d.id}/envia`); } catch (e) { if (!info) { toast(e.message, 'error'); return false; } }
         if (!info.activo) { toast(`Las guías automáticas no están configuradas (falta en el .env: ${info.faltantes.join(', ')})`, 'warn'); return false; }
         const t = info.destino || {};
-        const k = info.paquete || {};
+        const k = info.paquete_pedido || info.paquete || {};
+        const el = info.eleccion;
         const campo = (id, etq, val, extra = '') => `<div><label class="sim-lbl">${etq}</label><input class="pd-input" data-f="${id}" value="${esc(val == null ? '' : val)}" ${extra} /></div>`;
         return new Promise((resolve) => {
             const ov = document.createElement('div');
@@ -416,6 +418,8 @@
                 <div class="confirm-box" style="max-width:600px;text-align:left;max-height:calc(100vh - 40px);overflow:auto">
                     <p style="margin-bottom:4px;font-weight:600">${ic('truck', 16)} Guía de envío de ${esc(d.numero_orden)}</p>
                     <p style="font-size:.78rem;color:var(--text-muted);margin:0 0 12px">Revisa el destino y la caja, cotiza y elige el servicio.</p>
+                    ${el ? `<div class="pago-box" style="margin:0 0 12px;padding:10px 12px"><strong>El cliente eligió:</strong> ${esc(el.nombre || el.carrier)}${el.entrega ? ` · ${esc(el.entrega)}` : ''}${el.sucursal ? ' · recoge en sucursal' : ''}
+                        <span style="display:block;font-size:.76rem;color:var(--text-muted)">Pagó ${formatoMoneda(el.cobrado)} de envío${el.costo != null ? ` · la paquetería lo cotizó en ${formatoMoneda(el.costo)}` : ''}</span></div>` : ''}
                     <label class="sim-lbl" style="font-weight:600;color:var(--text)">Destino</label>
                     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 10px;margin-bottom:10px">
                         ${campo('nombre', 'Recibe', t.nombre, 'maxlength="80"')}
@@ -439,7 +443,7 @@
                         ${campo('ancho', 'Ancho (cm)', k.ancho, 'type="number" min="1"')}
                         ${campo('alto', 'Alto (cm)', k.alto, 'type="number" min="1"')}
                     </div>
-                    <p style="font-size:.76rem;color:var(--text-muted);margin:0 0 12px">Contenido: ${esc(info.contenido)} · valor declarado ${formatoMoneda(info.valor)}</p>
+                    <p style="font-size:.76rem;color:var(--text-muted);margin:0 0 12px">Contenido: ${esc(info.contenido)} · valor declarado ${formatoMoneda(info.valor)}${info.paquete_pedido ? ' · peso y caja calculados con los productos' : ''}</p>
                     <button class="btn btn-outline btn-sm" data-cotizar style="width:100%">${ic('search', 14)} Cotizar con ${esc((info.paqueterias || []).map((p) => p.nombre).join(', '))}</button>
                     <div data-opciones style="margin-top:10px"></div>
                     <div data-err style="color:var(--danger);font-size:.8rem;min-height:1.2em;margin:6px 0 10px"></div>
@@ -480,6 +484,7 @@
             }
             f('cp').addEventListener('input', llenarCP);
             if (/^\d{5}$/.test(t.cp || '') && (!t.ciudad || !t.estado)) llenarCP();
+            else if (el && t.calle && t.numero && t.colonia) setTimeout(() => $('cotizar').click(), 0);   // ya viene todo: cotiza de una vez
 
             $('cotizar').addEventListener('click', async () => {
                 err('');
@@ -488,16 +493,19 @@
                 try {
                     const r = await api(`/admin/pedidos/${d.id}/envia/cotizar`, { method: 'POST', body: datos() });
                     opciones = r.opciones;
+                    const elegida = el ? opciones.findIndex((o) => o.carrier === el.carrier && o.servicio === el.servicio) : -1;
                     $('opciones').innerHTML = `
                         <div style="display:flex;flex-direction:column;gap:6px">${opciones.map((o, i) => `
-                            <label style="display:flex;gap:10px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:8px;cursor:pointer">
-                                <input type="radio" name="gg-op" value="${i}" />
-                                <span style="flex:1"><strong>${esc(o.paqueteria)}</strong> · ${esc(o.descripcion)}
+                            <label style="display:flex;gap:10px;align-items:center;padding:8px 10px;border:1px solid ${i === elegida ? 'var(--accent-light)' : 'var(--line)'};border-radius:8px;cursor:pointer">
+                                <input type="radio" name="gg-op" value="${i}" ${i === elegida ? 'checked' : ''} />
+                                <span style="flex:1"><strong>${esc(o.paqueteria)}</strong> · ${esc(o.descripcion)}${i === elegida ? ' <em style="font-size:.74rem;color:var(--accent-light)">(la eligió el cliente)</em>' : ''}
                                     ${o.entrega ? `<span style="display:block;font-size:.76rem;color:var(--text-muted)">${esc(o.entrega)}</span>` : ''}</span>
                                 <span class="mono">${formatoMoneda(o.precio)}</span>
                             </label>`).join('')}</div>
                         ${r.sin_servicio && r.sin_servicio.length ? `<p style="font-size:.74rem;color:var(--text-muted);margin:6px 0 0">Sin servicio a este destino: ${r.sin_servicio.map((x) => esc(x.paqueteria)).join(', ')}.</p>` : ''}`;
-                    ov.querySelectorAll('input[name="gg-op"]').forEach((el) => el.addEventListener('change', () => { $('ok').disabled = false; }));
+                    ov.querySelectorAll('input[name="gg-op"]').forEach((r2) => r2.addEventListener('change', () => { $('ok').disabled = false; }));
+                    if (elegida >= 0) $('ok').disabled = false;
+                    else if (el) err('El servicio que eligió el cliente ya no aparece; elige otro.');
                 } catch (e) { err(e.message); }
                 b.disabled = false; b.innerHTML = `${ic('search', 14)} Cotizar de nuevo`;
             });

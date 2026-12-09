@@ -240,7 +240,7 @@ async function detallePedido(id, irAResenas) {
                 <tbody>${d.items.map((i) => `<tr><td>${escHTML(i.nombre)}${i.activo === false ? ' <span class="tag" title="Tu compra y su garantía siguen vigentes">ya no está a la venta</span>' : ''}</td><td class="mono">${i.cantidad}</td><td class="mono">${formatoMoneda(i.subtotal)}</td></tr>`).join('')}</tbody>
             </table>
         </div>
-        <div style="font-size:.84rem;color:var(--text-muted);margin-top:8px">Envío a: ${escHTML(d.direccion_envio || '—')} · Pago: ${escHTML(d.metodo_pago || '—')}</div>
+        <div style="font-size:.84rem;color:var(--text-muted);margin-top:8px">Envío a: ${escHTML(d.direccion_envio || '—')}${d.envio_servicio_nombre ? ` · ${escHTML(d.envio_servicio_nombre)}${d.envio_entrega ? ' (' + escHTML(d.envio_entrega) + ')' : ''}${d.envio_sucursal ? ', recoges en sucursal' : ''}` : ''} · Pago: ${escHTML(d.metodo_pago || '—')}</div>
         <div id="dev-${id}" class="dev-bloque"></div>
         </div>
         <div class="pedido-resenas" id="pr-wrap-${id}">

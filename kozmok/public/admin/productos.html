@@ -154,6 +154,16 @@ function formularioProducto(p = {}) {
         <div class="field-row">
             <div class="field"><label>Stock mínimo</label><input type="number" id="p-stock-min" min="0" max="50" value="${p.stock_minimo ?? 5}" /></div>
         </div>
+        <div class="field">
+            <label>Empaque para el envío</label>
+            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px">
+                <div><small style="color:var(--text-muted)">Peso (kg)</small><input type="number" id="p-peso" min="0.01" max="70" step="0.01" value="${p.peso_kg ?? ''}" /></div>
+                <div><small style="color:var(--text-muted)">Largo (cm)</small><input type="number" id="p-largo" min="1" max="200" step="0.5" value="${p.largo_cm ?? ''}" /></div>
+                <div><small style="color:var(--text-muted)">Ancho (cm)</small><input type="number" id="p-ancho" min="1" max="200" step="0.5" value="${p.ancho_cm ?? ''}" /></div>
+                <div><small style="color:var(--text-muted)">Alto (cm)</small><input type="number" id="p-alto" min="1" max="200" step="0.5" value="${p.alto_cm ?? ''}" /></div>
+            </div>
+            <small style="color:var(--text-muted)">Con su caja. Con esto las paqueterías cotizan el envío en el carrito; vacío = el típico de su categoría.</small>
+        </div>
         <div class="field"><label>Imagen (URL)</label><input id="p-imagen" maxlength="1000" value="${p.imagen_url || ''}" /></div>
         <div class="field-row">
             <div class="field"><label>Proveedor</label><select id="p-proveedor">${opcionesProveedor}</select></div>
@@ -243,6 +253,10 @@ function leerFormularioProducto() {
         costo_unitario: document.getElementById('p-costo').value === '' ? null : Number(document.getElementById('p-costo').value),
         stock: Number(document.getElementById('p-stock').value),
         stock_minimo: Number(document.getElementById('p-stock-min').value),
+        peso_kg: document.getElementById('p-peso').value || null,
+        largo_cm: document.getElementById('p-largo').value || null,
+        ancho_cm: document.getElementById('p-ancho').value || null,
+        alto_cm: document.getElementById('p-alto').value || null,
         imagen_url: document.getElementById('p-imagen').value,
         proveedor_id: document.getElementById('p-proveedor').value ? Number(document.getElementById('p-proveedor').value) : null,
         restock: document.getElementById('p-restock').value,

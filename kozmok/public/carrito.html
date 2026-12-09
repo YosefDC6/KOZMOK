@@ -43,6 +43,11 @@ let SUBTOTAL = 0;
 let GAR_TOTAL = 0;
 let ITEMS = [];          // líneas del carrito (para cotizar)
 let COT = null;          // última cotización del servidor (promociones + impuestos + envío + puntos)
+// Envío: configuración, dirección nueva que se va escribiendo y opciones de
+// las paqueterías para ese destino (ENVIO.clave + ENVIO.sel van al servidor).
+let ENVIO_CFG = { paqueterias: false, estados: [], gratis_desde: 10000, estandar: 199 };
+let DIR_NUEVA = {};
+let ENVIO = { clave: null, opciones: [], sel: null, firma: '', aviso: null, cargando: false, error: null };
 let MONEDERO = { saldo: 0, estado: 'activo' };
 
 // Pedidos que se crearon y siguen sin pagar (p. ej. se regresó desde la
@@ -77,14 +82,16 @@ async function alCarrito(id, numero) {
 async function cargarCarrito() {
     pintarPendientes();
     const y = window.scrollY, pasoPrev = PASO_PINTADO;   // al volver a pintar, la página no brinca
-    let [items, dirs, rec, pp, mon, cups] = await Promise.all([
+    let [items, dirs, rec, pp, mon, cups, ecfg] = await Promise.all([
         api(`/carrito/${cliente.id}`),
         api(`/clientes/${cliente.id}/direcciones`).catch(() => []),
         api(`/clientes/${cliente.id}/recompensas`).catch(() => ({ puntos: 0, valor_punto: 0.10 })),
         api('/pagos/paypal/config').catch(() => ({ activo: false })),
         api('/monedero').catch(() => ({ saldo: 0, estado: 'activo' })),
         api(`/clientes/${cliente.id}/cupones`).catch(() => []),
+        api('/checkout/envios/config').catch(() => null),
     ]);
+    if (ecfg) ENVIO_CFG = ecfg;
     MIS_CUPONES = (cups || []).filter((c) => c.estado === 'disponible');
     if (CUPON_SEL && !MIS_CUPONES.some((c) => c.codigo === CUPON_SEL)) CUPON_SEL = '';
     MONEDERO = { saldo: Number(mon.saldo) || 0, estado: mon.estado };
@@ -163,7 +170,7 @@ async function cargarCarrito() {
     GAR_TOTAL = garTotal;
     SUBTOTAL = subtotal;
     // El servidor calcula el desglose con las promociones e impuestos configurados
-    COT = await api('/checkout/cotizar', { method: 'POST', body: { items: ITEMS, cupon: CUPON_SEL || undefined } });
+    COT = await api('/checkout/cotizar', { method: 'POST', body: { items: ITEMS, cupon: CUPON_SEL || undefined, envio: envioElegido() } });
     const base = COT.base_impuestos;
     const envio = COT.envio;
     const falta = Math.max(ENVIO_GRATIS_DESDE - base, 0);
@@ -212,15 +219,16 @@ async function cargarCarrito() {
            </div>`
         : '';
 
-    const shipHint = envio === 0
-        ? `<div class="ship-hint free"><span>${icon('check', 15)} Tu pedido tiene <strong>envío gratis</strong>.</span><div class="ship-bar"><span style="width:100%"></span></div></div>`
-        : `<div class="ship-hint"><span>Te faltan <strong>${formatoMoneda(falta)}</strong> para envío gratis.</span><div class="ship-bar"><span style="width:${pct}%"></span></div></div>`;
+    const conPaq = ENVIO_CFG.paqueterias;
+    const shipHint = falta <= 0
+        ? `<div class="ship-hint free"><span>${icon('check', 15)} Tu pedido tiene <strong>envío gratis</strong>${conPaq ? ' con la paquetería más económica' : ''}.</span><div class="ship-bar"><span style="width:100%"></span></div></div>`
+        : `<div class="ship-hint"><span>Te faltan <strong>${formatoMoneda(falta)}</strong> para envío gratis${conPaq ? ' (con la paquetería más económica)' : ''}.</span><div class="ship-bar"><span style="width:${pct}%"></span></div></div>`;
 
     const opcionesDir = DIRECCIONES.length
         ? `<div class="field"><label>Enviar a una dirección guardada</label>
              <select id="dir-guardada" onchange="usarDireccionGuardada()">
                <option value="">— Escribir otra dirección —</option>
-               ${DIRECCIONES.map((d) => `<option value="${d.id}" ${d.predeterminada ? 'selected' : ''}>${d.alias || 'Dirección'} · ${d.calle}</option>`).join('')}
+               ${DIRECCIONES.map((d) => `<option value="${d.id}" ${(DIR_NUEVA.guardada != null ? String(DIR_NUEVA.guardada) === String(d.id) : d.predeterminada) ? 'selected' : ''}>${escHTML(d.alias || 'Dirección')} · ${escHTML(d.calle)}</option>`).join('')}
              </select>
            </div>`
         : `<p style="font-size:.82rem;color:var(--text-muted)">Tip: guarda direcciones en <a href="/direcciones.html">tu perfil</a> para el próximo pedido.</p>`;
@@ -243,8 +251,11 @@ async function cargarCarrito() {
             <section class="ck-paso card" data-paso="2" hidden>
                 <h2 class="ck-tit">${icon('truck', 18)} ¿A dónde lo enviamos?</h2>
                 ${opcionesDir}
-                <div class="field"><label>Dirección de envío</label><input type="text" id="direccion" placeholder="Calle, número, colonia, ciudad" /></div>
-                <div class="field"><label>Notas para la entrega <span style="font-weight:400;color:var(--text-muted)">(opcional)</span></label><input type="text" id="notas" maxlength="200" placeholder="Ej. dejar en recepción" /></div>
+                <div id="dir-elegida" class="ck-sub dir-elegida" hidden></div>
+                ${formDireccionHTML()}
+                <input type="hidden" id="direccion" />
+                <div class="field"><label>Notas para la entrega <span style="font-weight:400;color:var(--text-muted)">(opcional)</span></label><input type="text" id="notas" maxlength="200" placeholder="Ej. dejar en recepción" value="${escHTML(DIR_NUEVA.notas || '')}" oninput="DIR_NUEVA.notas = this.value" /></div>
+                <div class="envio-opciones" id="envio-opciones"></div>
                 <div class="ck-acciones">
                     <button class="btn btn-ghost" onclick="irPaso(1)">${icon('arrow', 15, 'flip')} Volver al carrito</button>
                     <button class="btn btn-primary" onclick="irPaso(3)">Continuar con el pago ${icon('arrow', 15)}</button>
@@ -330,8 +341,9 @@ function stepperHTML() {
 function validarPaso(n) {
     if (n === 1) return true;
     if (n === 2) {
-        const d = document.getElementById('direccion');
-        if (!d.value.trim()) { toast('Ingresa o elige una dirección de envío', 'warn'); d.focus(); return false; }
+        const falta = faltaDireccion();
+        if (falta) { toast(falta, 'warn'); return false; }
+        if (!ENVIO.sel) { toast('Elige cómo quieres recibir tu pedido', 'warn'); document.getElementById('envio-opciones').scrollIntoView({ behavior: 'smooth', block: 'center' }); return false; }
         return true;
     }
     if (n === 3) {
@@ -355,7 +367,7 @@ function irPaso(n, { sinHistorial = false, sinValidar = false } = {}) {
         for (let k = PASO; k < n; k++) { if (!validarPaso(k)) { n = k; break; } }
     }
     if (sinValidar && n > 1) {   // llegada por URL o "adelante": solo hasta donde ya es válido
-        for (let k = 1; k < n; k++) { const ok = k === 1 || (k === 2 ? !!document.getElementById('direccion').value.trim() : PASO_MAX > k); if (!ok) { n = k; break; } }
+        for (let k = 1; k < n; k++) { const ok = k === 1 || (k === 2 ? !faltaDireccion() && !!ENVIO.sel : PASO_MAX > k); if (!ok) { n = k; break; } }
     }
     PASO = n;
     PASO_MAX = Math.max(PASO_MAX, n);
@@ -399,9 +411,9 @@ function pintarRevision() {
             </div>
             <div class="ck-bloque">
                 <div class="ck-bloque-head"><strong>${icon('pin', 15)} Envío</strong><button class="ck-cambiar" onclick="irPaso(2)">Cambiar</button></div>
-                <div>${document.getElementById('direccion').value.trim()}</div>
+                <div>${escHTML(document.getElementById('direccion').value.trim())}</div>
                 ${notas ? `<div class="ck-sub">Notas: ${notas.replace(/</g, '&lt;')}</div>` : ''}
-                <div class="ck-sub">${COT && COT.envio === 0 ? 'Envío gratis' : 'Envío estándar ' + formatoMoneda2(COT ? COT.envio : 199)} · llega en 2 a 5 días hábiles</div>
+                <div class="ck-sub">${textoEnvioElegido()}</div>
             </div>
             <div class="ck-bloque">
                 <div class="ck-bloque-head"><strong>${icon('card', 15)} Pago</strong><button class="ck-cambiar" onclick="irPaso(3)">Cambiar</button></div>
@@ -456,7 +468,7 @@ function desgloseHTML(c) {
         ...c.promociones.map((p) => fila(`${icon('star', 12)} ${p.nombre}`, '-' + formatoMoneda2(p.monto), 'color:var(--success)')),
         fila('Subtotal', formatoMoneda2(c.base_impuestos), ''),
         ...c.impuestos.map((t) => fila(`${t.nombre} (${Number(t.porcentaje)}%)`, formatoMoneda2(t.monto))),
-        fila('Envío', c.envio === 0 ? 'Gratis' : formatoMoneda2(c.envio)),
+        fila('Envío', c.envio_pendiente ? 'Se calcula en el paso Envío' : c.envio === 0 ? 'Gratis' : formatoMoneda2(c.envio)),
         c.descuento_puntos > 0 ? fila('Descuento por puntos', '-' + formatoMoneda2(c.descuento_puntos), 'color:var(--success)') : '',
         c.descuento_cupon > 0 ? fila(`${icon('tag', 12)} Cupón ${escHTML(c.cupon ? c.cupon.codigo : '')}`, '-' + formatoMoneda2(c.descuento_cupon), 'color:var(--success)') : '',
         `<div style="display:flex;justify-content:space-between;font-weight:700;font-size:1.15rem;margin:10px 0 16px"><span>Total</span><span class="mono" id="total-txt">${formatoMoneda2(c.total)}</span></div>`,
@@ -515,7 +527,7 @@ function recalcular() {
     document.querySelectorAll('.canje-chips .chip').forEach((c) => c.classList.toggle('on', Number(c.dataset.v) === pts));
     clearTimeout(_cotTimer);
     _cotTimer = setTimeout(async () => {
-        try { COT = await api('/checkout/cotizar', { method: 'POST', body: { items: ITEMS, puntos_canjear: pts, cupon: CUPON_SEL || undefined } }); } catch { return; }
+        try { COT = await api('/checkout/cotizar', { method: 'POST', body: { items: ITEMS, puntos_canjear: pts, cupon: CUPON_SEL || undefined, envio: envioElegido() } }); } catch { return; }
         const r = document.getElementById('resumen-totales'); if (r) r.innerHTML = desgloseHTML(COT);
         pintarMsgCupon();
         const bc = document.getElementById('btn-comprar'); if (bc && !bc.disabled) bc.textContent = textoBotonComprar();
@@ -524,13 +536,188 @@ function recalcular() {
     }, pts ? 250 : 0);
 }
 
+// ---------- Paso 2: dirección y paquetería ----------
+// Dirección nueva por campos (el código postal llena ciudad, estado y
+// colonias). Con la dirección lista se cotiza con las paqueterías y el
+// cliente elige; el precio lo pone el servidor.
+function formDireccionHTML() {
+    const v = (k, def = '') => escHTML(DIR_NUEVA[k] != null ? DIR_NUEVA[k] : def);
+    const c = Sesion.cliente() || {};
+    const campo = (id, etq, extra = '', def = '') => `<div class="field"><label>${etq}</label><input id="dn-${id}" value="${v(id, def)}" ${extra} oninput="cambioDireccion('${id}', this.value)" /></div>`;
+    return `<div id="dir-nueva" class="dir-nueva">
+        <div class="field-row">
+            ${campo('calle', 'Calle', 'maxlength="120" autocomplete="address-line1"')}
+            ${campo('numero', 'Número (ext. e int.)', 'maxlength="20" placeholder="Ej. 102 int. 4"')}
+        </div>
+        <div class="field-row">
+            ${campo('cp', 'Código postal', 'maxlength="5" inputmode="numeric" autocomplete="postal-code"')}
+            ${campo('colonia', 'Colonia', 'maxlength="100" list="dn-colonias"')}
+        </div>
+        <datalist id="dn-colonias">${(DIR_NUEVA.colonias || []).map((x) => `<option value="${escHTML(x)}">`).join('')}</datalist>
+        <div class="field-row">
+            ${campo('ciudad', 'Ciudad o municipio', 'maxlength="80" autocomplete="address-level2"')}
+            <div class="field"><label>Estado</label><select id="dn-estado" onchange="cambioDireccion('estado', this.value)">
+                <option value="">Elige tu estado</option>
+                ${(ENVIO_CFG.estados || []).map((e) => `<option value="${e.codigo}" ${DIR_NUEVA.estado === e.codigo ? 'selected' : ''}>${escHTML(e.nombre)}</option>`).join('')}
+            </select></div>
+        </div>
+        <div class="field-row">
+            ${campo('nombre', 'Quién recibe', 'maxlength="80" autocomplete="name"', c.nombre || '')}
+            ${campo('telefono', 'Teléfono (10 dígitos)', 'maxlength="15" inputmode="tel" autocomplete="tel"', c.telefono || '')}
+        </div>
+        ${campo('referencias', 'Referencias <span style="font-weight:400;color:var(--text-muted)">(opcional)</span>', 'maxlength="120" placeholder="Entre calles, color de la casa…"')}
+    </div>`;
+}
+
+const nombreEstado = (codigo) => ((ENVIO_CFG.estados || []).find((e) => e.codigo === codigo) || {}).nombre || codigo || '';
+const soloDig = (t) => String(t || '').replace(/\D/g, '');
+function direccionGuardada() {
+    const sel = document.getElementById('dir-guardada');
+    return sel && sel.value ? DIRECCIONES.find((x) => String(x.id) === sel.value) : null;
+}
+// Destino para cotizar y para la guía.
+function destinoActual() {
+    const g = direccionGuardada();
+    if (g) return { cp: soloDig(g.codigo_postal).slice(0, 5), ciudad: g.ciudad || '', estado: g.estado || '', calle: g.calle || '',
+        nombre: g.destinatario || (Sesion.cliente() || {}).nombre || '', telefono: g.telefono || (Sesion.cliente() || {}).telefono || '', referencias: g.referencias || '' };
+    const c = Sesion.cliente() || {};
+    const d = DIR_NUEVA;
+    return { calle: (d.calle || '').trim(), numero: (d.numero || '').trim(), colonia: (d.colonia || '').trim(), cp: soloDig(d.cp),
+        ciudad: (d.ciudad || '').trim(), estado: d.estado || '', nombre: (d.nombre != null ? d.nombre : c.nombre || '').trim(),
+        telefono: d.telefono != null ? d.telefono : c.telefono || '', referencias: (d.referencias || '').trim() };
+}
+// Lo que falta para poder enviar ('' = completa).
+function faltaDireccion() {
+    const g = direccionGuardada();
+    const d = destinoActual();
+    if (g) {
+        if (!ENVIO_CFG.paqueterias) return '';
+        if (!/^\d{5}$/.test(d.cp) || !d.ciudad || !d.estado) return 'A tu dirección guardada le falta el código postal, la ciudad o el estado: complétala en Mis direcciones o escribe otra.';
+        return '';
+    }
+    if (!d.calle || !d.numero) return 'Escribe la calle y el número';
+    if (!/^\d{5}$/.test(d.cp)) return 'Escribe el código postal de 5 dígitos';
+    if (!d.colonia) return 'Escribe la colonia';
+    if (!d.ciudad || !d.estado) return 'Escribe la ciudad y elige el estado';
+    if (d.nombre.length < 3) return 'Escribe el nombre de quien recibe';
+    if (ENVIO_CFG.paqueterias && soloDig(d.telefono).replace(/^52(?=\d{10}$)/, '').length !== 10) return 'Escribe un teléfono de 10 dígitos para la paquetería';
+    return '';
+}
+// Texto de la dirección que se guarda en el pedido.
+function componerDireccion() {
+    const g = direccionGuardada();
+    if (g) return [g.calle, g.ciudad, g.estado, g.codigo_postal].filter(Boolean).join(', ');
+    const d = destinoActual();
+    if (!d.calle) return '';
+    return [`${d.calle} ${d.numero}`.trim(), d.colonia, d.ciudad, nombreEstado(d.estado), d.cp].filter(Boolean).join(', ');
+}
+
+function cambioDireccion(campo, valor) {
+    DIR_NUEVA[campo] = valor;
+    document.getElementById('direccion').value = componerDireccion();
+    if (campo === 'cp') {
+        const cp = soloDig(valor);
+        if (cp.length === 5 && cp !== DIR_NUEVA._cpConsultado) buscarCP(cp);
+    }
+    if (['cp', 'ciudad', 'estado', 'colonia'].includes(campo)) programarCotizacion();
+}
+async function buscarCP(cp) {
+    DIR_NUEVA._cpConsultado = cp;
+    try {
+        const z = await api(`/envios/cp/${cp}`);
+        if (soloDig(DIR_NUEVA.cp) !== cp) return;
+        if (z.ciudad) { DIR_NUEVA.ciudad = z.ciudad; const el = document.getElementById('dn-ciudad'); if (el) el.value = z.ciudad; }
+        if (z.estado) { DIR_NUEVA.estado = z.estado; const el = document.getElementById('dn-estado'); if (el) el.value = z.estado; }
+        DIR_NUEVA.colonias = z.colonias || [];
+        const dl = document.getElementById('dn-colonias');
+        if (dl) dl.innerHTML = DIR_NUEVA.colonias.map((x) => `<option value="${escHTML(x)}">`).join('');
+        if (!DIR_NUEVA.colonia && DIR_NUEVA.colonias.length === 1) { DIR_NUEVA.colonia = DIR_NUEVA.colonias[0]; const el = document.getElementById('dn-colonia'); if (el) el.value = DIR_NUEVA.colonia; }
+        document.getElementById('direccion').value = componerDireccion();
+        programarCotizacion();
+    } catch { /* se escriben a mano */ }
+}
+
 function usarDireccionGuardada() {
     const sel = document.getElementById('dir-guardada');
+    const g = direccionGuardada();
+    if (sel) DIR_NUEVA.guardada = sel.value;
+    const nueva = document.getElementById('dir-nueva');
+    if (nueva) nueva.hidden = !!g;
+    const info = document.getElementById('dir-elegida');
+    if (info) {
+        info.hidden = !g;
+        if (g) info.innerHTML = `${escHTML([g.destinatario, g.calle].filter(Boolean).join(' · '))}<br>${escHTML([g.ciudad, g.estado, g.codigo_postal].filter(Boolean).join(', '))}${g.telefono ? ' · Tel. ' + escHTML(g.telefono) : ''}`;
+    }
     const input = document.getElementById('direccion');
-    if (!sel || !input) return;
-    if (!sel.value) { input.readOnly = false; return; }
-    const d = DIRECCIONES.find((x) => String(x.id) === sel.value);
-    if (d) { input.value = [d.calle, d.ciudad, d.estado, d.codigo_postal].filter(Boolean).join(', '); input.readOnly = true; }
+    if (input) input.value = componerDireccion();
+    programarCotizacion(0);
+}
+
+// Cotiza (con pausa mientras se escribe) cuando cambia el destino o el carrito.
+let _envioTimer = null;
+function programarCotizacion(ms = 600) {
+    clearTimeout(_envioTimer);
+    _envioTimer = setTimeout(cotizarEnvio, ms);
+}
+async function cotizarEnvio() {
+    const caja = document.getElementById('envio-opciones');
+    if (!caja) return;
+    const d = destinoActual();
+    const listoParaCotizar = /^\d{5}$/.test(d.cp) && (!ENVIO_CFG.paqueterias || (d.ciudad && d.estado));
+    if (!listoParaCotizar) {
+        if (ENVIO.sel) { ENVIO.sel = null; recalcular(); }
+        ENVIO.firma = ''; ENVIO.opciones = []; ENVIO.clave = null;
+        pintarOpcionesEnvio('Escribe tu dirección (con código postal) para ver las opciones de envío.');
+        return;
+    }
+    const firma = JSON.stringify([d.cp, d.ciudad, d.estado, ITEMS.map((i) => [i.producto_id, i.cantidad])]);
+    if (firma === ENVIO.firma && ENVIO.clave) { pintarOpcionesEnvio(); return; }
+    const antes = ENVIO.opciones.find((o) => o.id === ENVIO.sel);
+    ENVIO = { ...ENVIO, cargando: true, error: null, firma };
+    pintarOpcionesEnvio();
+    try {
+        const r = await api('/checkout/envios', { method: 'POST', body: { items: ITEMS, destino: d } });
+        if (ENVIO.firma !== firma) return;   // ya cambió la dirección
+        ENVIO.clave = r.clave; ENVIO.opciones = r.opciones; ENVIO.aviso = r.aviso;
+        // Conserva la elección si sigue disponible; con una sola opción, esa.
+        const misma = antes && r.opciones.find((o) => o.paqueteria === antes.paqueteria && o.descripcion === antes.descripcion);
+        ENVIO.sel = misma ? misma.id : r.opciones.length === 1 ? r.opciones[0].id : null;
+    } catch (e) {
+        ENVIO.error = e.message; ENVIO.opciones = []; ENVIO.clave = null; ENVIO.sel = null; ENVIO.firma = '';
+    }
+    ENVIO.cargando = false;
+    pintarOpcionesEnvio();
+    recalcular();
+}
+function pintarOpcionesEnvio(mensaje) {
+    const caja = document.getElementById('envio-opciones');
+    if (!caja) return;
+    const tit = `<h3 class="eo-tit">${icon('truck', 16)} ¿Cómo lo enviamos?</h3>`;
+    if (mensaje) { caja.innerHTML = tit + `<p class="eo-msg">${mensaje}</p>`; return; }
+    if (ENVIO.cargando) { caja.innerHTML = tit + `<p class="eo-msg">Consultando precios con las paqueterías…</p>`; return; }
+    if (ENVIO.error) { caja.innerHTML = tit + `<p class="eo-msg mal">${escHTML(ENVIO.error)} <button type="button" class="btn btn-ghost btn-sm" onclick="ENVIO.firma='';cotizarEnvio()">Reintentar</button></p>`; return; }
+    if (!ENVIO.opciones.length) { caja.innerHTML = ''; return; }
+    caja.innerHTML = tit + (ENVIO.aviso ? `<p class="eo-msg">${escHTML(ENVIO.aviso)}</p>` : '') + `
+        <div class="eo-lista" role="radiogroup" aria-label="Opciones de envío">${ENVIO.opciones.map((o) => `
+            <label class="eo-op${o.id === ENVIO.sel ? ' on' : ''}">
+                <input type="radio" name="envio-op" value="${escHTML(o.id)}" ${o.id === ENVIO.sel ? 'checked' : ''} onchange="elegirEnvio(this.value)" />
+                <span class="eo-txt"><strong>${escHTML(o.paqueteria)}</strong> · ${escHTML(o.descripcion)}
+                    <small>${escHTML(o.entrega || '')}${o.sucursal ? `${o.entrega ? ' · ' : ''}<span class="eo-suc">${icon('pin', 11)} Recoges en sucursal de la paquetería</span>` : ''}</small></span>
+                <span class="eo-precio">${o.precio_cliente === 0 ? '<em>Gratis</em>' : formatoMoneda2(o.precio_cliente)}
+                    ${o.precio_cliente !== o.precio && o.precio_cliente > 0 ? '<small>(diferencia)</small>' : ''}</span>
+            </label>`).join('')}</div>`;
+}
+function elegirEnvio(id) {
+    ENVIO.sel = id;
+    document.querySelectorAll('.eo-op').forEach((l) => l.classList.toggle('on', l.querySelector('input').value === id));
+    recalcular();
+}
+const envioElegido = () => (ENVIO.clave && ENVIO.sel ? { clave: ENVIO.clave, opcion: ENVIO.sel } : undefined);
+function textoEnvioElegido() {
+    const o = ENVIO.opciones.find((x) => x.id === ENVIO.sel);
+    if (!o) return 'Elige la paquetería en el paso Envío';
+    return `${escHTML(o.paqueteria)} · ${escHTML(o.descripcion)}${o.entrega ? ' · ' + escHTML(o.entrega) : ''} · ${COT && COT.envio === 0 ? 'gratis' : formatoMoneda2(COT ? COT.envio : o.precio_cliente)}`
+        + (o.sucursal ? '<br>Lo recoges en la sucursal de la paquetería más cercana a esa dirección; te avisamos cuando llegue.' : '');
 }
 
 // Existencia de cada producto del carrito (cuántas piezas hay al momento).
@@ -620,7 +807,9 @@ async function confirmarCompra() {
     if (fuera.length) { soltar(); toast(`"${fuera[0].nombre}" ya no está a la venta. Quítalo de tu carrito para continuar.`, 'warn'); cargarCarrito(); return; }
     const items = todos;
     const direccion = document.getElementById('direccion').value.trim();
-    if (!direccion) { soltar(); toast('Ingresa o elige una dirección de envío', 'warn'); return; }
+    const faltaDir = faltaDireccion();
+    if (faltaDir || !direccion) { soltar(); toast(faltaDir || 'Ingresa o elige una dirección de envío', 'warn'); irPaso(2, { sinValidar: true }); return; }
+    if (!ENVIO.sel) { soltar(); toast('Elige cómo quieres recibir tu pedido', 'warn'); irPaso(2, { sinValidar: true }); return; }
 
     const mp = resolverMetodoPago();
     if (!mp) { soltar(); toast('Elige cómo quieres pagar', 'warn'); irPaso(3, { sinValidar: true }); return; }
@@ -640,6 +829,8 @@ async function confirmarCompra() {
                 notas: document.getElementById('notas').value.trim() || null,
                 puntos_canjear: puntosCanje(),
                 cupon: COT && COT.cupon && COT.cupon.aplicado ? COT.cupon.codigo : undefined,
+                envio: envioElegido(),
+                envio_contacto: destinoActual(),   // quién recibe, teléfono y calle para la guía
             }
         });
         try { sessionStorage.removeItem('kz_cupon'); } catch { /* nada */ }
@@ -655,6 +846,13 @@ async function confirmarCompra() {
             return;
         }
         if (e.datos && e.datos.codigo === 'carrito_vacio') { toast(e.datos.message, 'warn'); cargarCarrito(); return; }
+        if (e.datos && e.datos.codigo === 'envio_vencido') {
+            toast(e.datos.message, 'warn');
+            ENVIO.firma = ''; ENVIO.sel = null;
+            irPaso(2, { sinValidar: true });
+            cotizarEnvio();
+            return;
+        }
         if (e.datos && e.datos.codigo === 'correo_no_verificado') {
             Sesion.guardarCliente({ ...Sesion.cliente(), correo_verificado: false });
             return irAVerificar();

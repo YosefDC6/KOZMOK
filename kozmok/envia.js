@@ -140,7 +140,14 @@ function telefono(v) {
 }
 
 // Valida y arma la dirección de destino en el formato de Envia.
-function destinoEnvia(d = {}) {
+// soloCotizar: para dar precios basta con CP, ciudad y estado (el precio no
+// depende de la calle); lo demás se completa con datos genéricos.
+function destinoEnvia(d = {}, { soloCotizar = false } = {}) {
+    if (soloCotizar) {
+        d = { nombre: 'Cliente', telefono: CFG.origen.phone, calle: 'Domicilio conocido', numero: 'S/N', colonia: 'Centro',
+            ...Object.fromEntries(Object.entries(d).filter(([, v]) => v != null && String(v).trim() !== '')) };
+        if (telefono(d.telefono).length !== 10) d.telefono = CFG.origen.phone;
+    }
     const dest = {
         name: texto(d.nombre, 80),
         email: texto(d.correo, 120) || undefined,
@@ -188,11 +195,21 @@ function paqueteEnvia(p = {}, contenido, valor) {
 const origenEnvia = () => ({ ...CFG.origen, phone: telefono(CFG.origen.phone), email: CFG.origen.email || undefined, district: CFG.origen.district || undefined });
 const precio = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.round(n * 100) / 100 : null; };
 
+// "Ocurre" = en sucursal. En nombres como "Domicilio - ocurre" lo de
+// después del guion es el destino: ahí el cliente recoge en sucursal; en
+// "Ocurre - domicilio" la tienda deja el paquete en sucursal y llega a casa.
+function esSucursal(nombre) {
+    const t = String(nombre || '').toLowerCase();
+    if (!/ocurre|sucursal|branch/.test(t)) return false;
+    const partes = t.split(/\s+-\s+/);
+    return /ocurre|sucursal|branch/.test(partes[partes.length - 1]);
+}
+
 // Cotiza con todas las paqueterías de ENVIA_PAQUETERIAS a la vez (Envia
 // acepta una por consulta). Devuelve { opciones: [...], errores: [...] }
 // con las opciones de la más barata a la más cara.
-async function cotizar({ destino, paquete, contenido, valor }) {
-    const body = { origin: origenEnvia(), destination: destinoEnvia(destino), packages: [paqueteEnvia(paquete, contenido, valor)] };
+async function cotizar({ destino, paquete, contenido, valor, soloCotizar = false }) {
+    const body = { origin: origenEnvia(), destination: destinoEnvia(destino, { soloCotizar }), packages: [paqueteEnvia(paquete, contenido, valor)] };
     const resultados = await Promise.allSettled(CFG.paqueterias.map(async (carrier) => {
         const { ok, datos } = await llamar('/ship/rate/', { ...body, shipment: { type: 1, carrier } });
         if (!ok) throw errorEnvia(explicar(datos) || 'sin servicio para esta ruta', datos, 400);
@@ -204,6 +221,7 @@ async function cotizar({ destino, paquete, contenido, valor }) {
             fecha_entrega: o.deliveryDate && o.deliveryDate.date ? texto(o.deliveryDate.date, 20) : null,
             precio: precio(o.totalPrice),
             moneda: texto(o.currency || 'MXN', 5),
+            sucursal: esSucursal(o.serviceDescription || o.service),
         })).filter((o) => o.servicio && o.precio != null);
     }));
     const opciones = [];
@@ -305,4 +323,4 @@ async function codigoPostal(cp) {
     return { cp: c, estado: codigo, estado_nombre: texto(est.name, 60), ciudad: texto(typeof ciudad === 'string' ? ciudad : '', 80), colonias: [...new Set(colonias)].sort((a, b) => a.localeCompare(b, 'es')) };
 }
 
-module.exports = { CFG, ESTADOS, configurado, faltantes, codigoEstado, cotizar, generar, rastrear, cancelar, codigoPostal, telefono };
+module.exports = { CFG, ESTADOS, esSucursal, configurado, faltantes, codigoEstado, cotizar, generar, rastrear, cancelar, codigoPostal, telefono };

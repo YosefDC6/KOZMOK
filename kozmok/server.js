@@ -1664,8 +1664,83 @@ async function impuestosActivos(db = pool) {
     return r.rows.map((x) => ({ ...x, porcentaje: Number(x.porcentaje) }));
 }
 
-const ENVIO_COSTO = 199;
+const ENVIO_COSTO = 199;            // envío estándar (sin Envia.com o si la paquetería no responde)
 const ENVIO_GRATIS_DESDE = 10000;
+
+// ---------------------------------------------------------
+// ENVÍO ELEGIDO POR EL CLIENTE
+// En el paso "Envío" del carrito se cotiza con las paqueterías (Envia.com)
+// según el peso y medidas de lo que compra y el código postal de destino;
+// el cliente elige y paga lo que cobra la paquetería. Desde
+// ENVIO_GRATIS_DESDE la opción más barata sale gratis y las demás cuestan la
+// diferencia. Las opciones quedan guardadas en el servidor (con una clave)
+// y el pedido solo acepta una de ellas: el precio nunca lo pone el navegador.
+// ---------------------------------------------------------
+// Peso y caja típicos por categoría (para productos sin dato propio).
+function empaqueTipico(categoria, tipoComponente) {
+    const c = String(categoria || '').toLowerCase();
+    const comp = { cpu: [0.4, 15, 12, 8], placa_base: [1.5, 35, 30, 8], ram: [0.2, 15, 10, 3], gpu: [1.8, 35, 15, 8],
+        almacenamiento: [0.3, 15, 10, 4], fuente: [2.2, 22, 18, 10], gabinete: [9, 55, 28, 52] }[tipoComponente];
+    const [peso, largo, ancho, alto] = comp
+        || (c.includes('laptop') ? [3, 45, 32, 9]
+            : c.includes('escritorio') ? [11, 55, 28, 50]
+            : c.includes('monitor') ? [6.5, 70, 16, 48]
+            : c.includes('perif') ? [1.2, 45, 20, 8]
+            : c.includes('componente') ? [1, 25, 20, 10]
+            : [0.6, 20, 15, 8]);
+    return { peso, largo, ancho, alto };
+}
+// Una caja para todo el pedido: suma de pesos; de base, el largo y ancho
+// mayores; de alto, lo necesario para el volumen (+15 % de relleno).
+function paqueteDeProductos(prods) {
+    let peso = 0, vol = 0, L = 0, W = 0, Hmax = 0;
+    for (const p of prods) {
+        const t = empaqueTipico(p.categoria, p.tipo_componente);
+        const n = Math.max(1, Number(p.cantidad) || 1);
+        const kg = Number(p.peso_kg) || t.peso;
+        const dims = [Number(p.largo_cm) || t.largo, Number(p.ancho_cm) || t.ancho, Number(p.alto_cm) || t.alto].sort((a, b) => b - a);
+        peso += kg * n;
+        vol += dims[0] * dims[1] * dims[2] * n;
+        L = Math.max(L, dims[0]); W = Math.max(W, dims[1]); Hmax = Math.max(Hmax, dims[2]);
+    }
+    const alto = Math.max(Hmax, Math.ceil((vol * 1.15) / (L * W)));
+    return { peso: Math.min(70, Math.round(peso * 100) / 100), largo: Math.min(200, Math.ceil(L)), ancho: Math.min(200, Math.ceil(W)), alto: Math.min(200, alto) };
+}
+
+const ENVIO_OPCIONES_MIN = 60;               // minutos que vale una cotización
+const cotizacionesEnvio = new Map();         // clave → { cliente_id, firma, cp, opciones, minimo, creado }
+const consultasEnvio = new Map();            // cliente → horas de sus últimas cotizaciones
+setInterval(() => {
+    const lim = Date.now() - ENVIO_OPCIONES_MIN * 60000;
+    for (const [k, v] of cotizacionesEnvio) if (v.creado < lim) cotizacionesEnvio.delete(k);
+    consultasEnvio.clear();
+}, 10 * 60000).unref();
+// Lo que se compra, sin importar el orden (si cambia el carrito, cambia la caja).
+const firmaEnvio = (items) => items.map((i) => `${Number(i.producto_id)}x${Math.floor(Number(i.cantidad) || 0)}`).sort().join(',');
+const opcionEstandar = () => ({ id: 'estandar', carrier: null, servicio: null, paqueteria: 'Envío estándar', descripcion: 'Paquetería asignada por Kozmok',
+    entrega: '2 a 5 días hábiles', sucursal: false, precio: ENVIO_COSTO });
+// Envío que paga el cliente con la opción elegida y la base de la compra.
+const envioDeOpcion = (op, minimo, base) => redondear(base >= ENVIO_GRATIS_DESDE ? Math.max(0, op.precio - minimo) : op.precio);
+// Destino para la guía: CP, ciudad y estado de la cotización (no cambian el
+// precio si se toman de ahí) y lo demás como quedó al confirmar la compra.
+function destinoParaGuia(cotizado, contacto) {
+    const d = { ...(cotizado || {}) };
+    const c = contacto && typeof contacto === 'object' ? contacto : {};
+    const largos = { nombre: 80, calle: 120, numero: 20, colonia: 100, referencias: 120 };
+    for (const [k, max] of Object.entries(largos)) if (c[k] != null && String(c[k]).trim()) d[k] = String(c[k]).trim().slice(0, max);
+    const tel = String(c.telefono || '').replace(/\D/g, '').replace(/^52(?=\d{10}$)/, '');
+    if (tel.length === 10) d.telefono = tel;
+    return d;
+}
+// Opción guardada que manda el navegador ({ clave, opcion }); null si no vale.
+function opcionEnvioGuardada(sel, clienteId, items) {
+    if (!sel || !sel.clave) return null;
+    const c = cotizacionesEnvio.get(String(sel.clave));
+    if (!c || c.cliente_id !== clienteId || Date.now() - c.creado > ENVIO_OPCIONES_MIN * 60000) return null;
+    if (items && c.firma !== firmaEnvio(items)) return null;
+    const op = c.opciones.find((o) => o.id === String(sel.opcion));
+    return op ? { ...op, minimo: c.minimo, cp: c.cp, destino: c.destino } : null;
+}
 
 // Calcula el total de una compra. `lineas`: [{producto_id, categoria_id,
 // precio, cantidad, garantia_costo}]. Devuelve el desglose completo y, por
@@ -1674,9 +1749,11 @@ const ENVIO_GRATIS_DESDE = 10000;
 //   descuento_promo   = suma de promociones
 //   base_impuestos    = subtotal - descuento_promo
 //   impuestos         = base x cada impuesto activo
-//   envío             = $199, gratis desde $10,000 de base
+//   envío             = el de la paquetería elegida (opcionEnvio; desde $10,000
+//                       la más barata es gratis), 'pendiente' = aún sin elegir
+//                       (0), o sin opción: $199, gratis desde $10,000 (ERP)
 //   total             = base + impuestos + envío - descuento_puntos
-function cotizarLineas(lineas, promos, impuestos, { descuentoPuntos = 0, cupon = null } = {}) {
+function cotizarLineas(lineas, promos, impuestos, { descuentoPuntos = 0, cupon = null, opcionEnvio } = {}) {
     let productos = 0, garantias = 0, descuentoPromo = 0;
     const promosAplicadas = {};
     const detalle = lineas.map((l) => {
@@ -1697,7 +1774,9 @@ function cotizarLineas(lineas, promos, impuestos, { descuentoPuntos = 0, cupon =
     const base = redondear(subtotal - descuentoPromo);
     const impDetalle = impuestos.map((t) => ({ nombre: t.nombre, porcentaje: t.porcentaje, monto: redondear(base * t.porcentaje / 100) }));
     const impTotal = redondear(impDetalle.reduce((a, t) => a + t.monto, 0));
-    const envio = lineas.length === 0 ? 0 : (base >= ENVIO_GRATIS_DESDE ? 0 : ENVIO_COSTO);
+    const envio = lineas.length === 0 || opcionEnvio === 'pendiente' ? 0
+        : opcionEnvio ? envioDeOpcion(opcionEnvio, opcionEnvio.minimo, base)
+        : (base >= ENVIO_GRATIS_DESDE ? 0 : ENVIO_COSTO);
     const puntos = redondear(Math.min(Number(descuentoPuntos) || 0, base));
     // Cupón: sobre lo que se cobra con impuestos (como los puntos), sin
     // dejar el total por debajo del envío.
@@ -1712,6 +1791,9 @@ function cotizarLineas(lineas, promos, impuestos, { descuentoPuntos = 0, cupon =
         impuestos_total: impTotal,
         envio,
         envio_gratis_desde: ENVIO_GRATIS_DESDE,
+        envio_pendiente: opcionEnvio === 'pendiente' && lineas.length > 0,
+        envio_opcion: opcionEnvio && opcionEnvio !== 'pendiente'
+            ? { paqueteria: opcionEnvio.paqueteria, descripcion: opcionEnvio.descripcion, entrega: opcionEnvio.entrega, sucursal: !!opcionEnvio.sucursal } : null,
         descuento_puntos: puntos,
         descuento_cupon: cc.monto,
         cupon: cupon ? { codigo: cupon.codigo, beneficio: cupones.beneficio(cupon), aplicado: cc.monto > 0, error: cc.error || null } : null,
@@ -1830,19 +1912,30 @@ app.get('/api/club/regla', asyncRoute(async (req, res) => {
 // impuestos, envío y puntos). La usan el carrito y el resumen del checkout
 // para mostrar el mismo desglose que después guarda el pedido.
 //   body: { items: [{producto_id, cantidad, garantia}], puntos_canjear }
-app.post('/api/checkout/cotizar', asyncRoute(async (req, res) => {
-    const items = Array.isArray(req.body.items) ? req.body.items : [];
+// Líneas de una compra a partir de lo que manda el carrito (precios y peso
+// de la base, no del navegador).
+async function lineasDeItems(items) {
     const ids = items.map((i) => Number(i.producto_id)).filter(Boolean);
-    const prods = ids.length ? (await pool.query('SELECT id, nombre, precio, categoria_id, stock FROM productos WHERE id = ANY($1) AND activo = TRUE', [ids])).rows : [];
-    const lineas = items.map((i) => {
+    const prods = ids.length ? (await pool.query(
+        `SELECT p.id, p.nombre, p.precio, p.categoria_id, p.stock, p.peso_kg, p.largo_cm, p.ancho_cm, p.alto_cm, p.tipo_componente, c.nombre AS categoria
+         FROM productos p LEFT JOIN categorias c ON c.id = p.categoria_id WHERE p.id = ANY($1) AND p.activo = TRUE`, [ids])).rows : [];
+    return items.map((i) => {
         const p = prods.find((x) => x.id === Number(i.producto_id));
         if (!p) return null;
         const cantidad = Math.max(1, Math.floor(Number(i.cantidad) || 1));
         return { producto_id: p.id, nombre: p.nombre, categoria_id: p.categoria_id, precio: Number(p.precio), cantidad,
-                 garantia_costo: costoGarantia(p.precio, planGarantia(i.garantia).clave) * cantidad };
+                 garantia_costo: costoGarantia(p.precio, planGarantia(i.garantia).clave) * cantidad,
+                 empaque: { categoria: p.categoria, tipo_componente: p.tipo_componente, peso_kg: p.peso_kg, largo_cm: p.largo_cm, ancho_cm: p.ancho_cm, alto_cm: p.alto_cm, cantidad } };
     }).filter(Boolean);
+}
+
+app.post('/api/checkout/cotizar', asyncRoute(async (req, res) => {
+    const items = Array.isArray(req.body.items) ? req.body.items : [];
+    const lineas = await lineasDeItems(items);
     const puntos = Math.max(0, Math.floor(Number(req.body.puntos_canjear) || 0));
     const cid = await clienteDeSesion(req);
+    // Envío: la opción que eligió (si sigue vigente) o, sin elegir, "por calcular".
+    const opcionEnvio = opcionEnvioGuardada(req.body.envio, cid, lineas) || 'pendiente';
     const [promos, imps, nivel] = await Promise.all([promocionesVigentes(), impuestosActivos(), nivelDeCliente(cid)]);
     // Cupón elegido (solo con sesión y si es de esta cuenta y sigue vigente)
     let cupon = null, cupon_error = null;
@@ -1850,12 +1943,77 @@ app.post('/api/checkout/cotizar', asyncRoute(async (req, res) => {
         if (!cid) cupon_error = 'Inicia sesión para usar tus cupones.';
         else { const r = await cupones.paraUsar(pool, cid, req.body.cupon); cupon = r.cupon; cupon_error = r.error || null; }
     }
-    const cot = cotizarLineas(lineas, promos, imps, { descuentoPuntos: (puntos - (puntos % 100)) * VALOR_PUNTO, cupon });
+    const cot = cotizarLineas(lineas, promos, imps, { descuentoPuntos: (puntos - (puntos % 100)) * VALOR_PUNTO, cupon, opcionEnvio });
     if (cupon_error) cot.cupon = { codigo: String(req.body.cupon).toUpperCase(), aplicado: false, error: cupon_error };
     // Puntos del Club que dará esta compra (sin sesión: nivel Bronce).
     const ganar = puntosPorCompra(cot.base_impuestos, nivel);
     res.json({ ...cot, puntos_a_ganar: ganar, puntos_a_ganar_valor: redondear(ganar * VALOR_PUNTO),
                nivel_club: { clave: nivel.clave, nombre: nivel.nombre, multiplicador: nivel.multiplicador }, con_sesion: !!cid });
+}));
+
+// Paso "Envío" del carrito: estados (para la dirección), si se cotiza con
+// las paqueterías y desde cuánto es gratis.
+app.get('/api/checkout/envios/config', asyncRoute(async (req, res) => {
+    res.json({ paqueterias: envia.configurado(), estados: envia.ESTADOS, gratis_desde: ENVIO_GRATIS_DESDE, estandar: ENVIO_COSTO });
+}));
+
+// Ciudad, estado y colonias de un código postal (dirección nueva del carrito).
+app.get('/api/envios/cp/:cp', requireCliente, asyncRoute(async (req, res) => {
+    try { res.json(await envia.codigoPostal(req.params.cp)); }
+    catch (e) { res.status(e.status && e.status < 500 ? e.status : 404).json({ message: e.status === 404 ? e.message : 'No pudimos revisar ese código postal; escribe la ciudad y el estado.' }); }
+}));
+
+// Opciones de envío para el carrito y el destino. body: { items, destino: { cp, ciudad, estado, colonia, calle, numero } }
+// Devuelve { clave, opciones: [{ id, paqueteria, descripcion, entrega, sucursal, precio, precio_cliente, mas_barata }] }.
+app.post('/api/checkout/envios', requireCliente, asyncRoute(async (req, res) => {
+    const clienteId = req.cliente.id;
+    // Cada cotización consulta a varias paqueterías: máximo 30 cada 10 minutos por cliente.
+    const ahora = Date.now();
+    const usos = (consultasEnvio.get(clienteId) || []).filter((t) => ahora - t < 10 * 60000);
+    if (usos.length >= 30) return res.status(429).json({ message: 'Ya consultaste muchas veces el envío; espera unos minutos.' });
+    usos.push(ahora); consultasEnvio.set(clienteId, usos);
+    const items = Array.isArray(req.body.items) ? req.body.items.slice(0, 50) : [];
+    const lineas = await lineasDeItems(items);
+    if (!lineas.length) return res.status(400).json({ message: 'Tu carrito está vacío' });
+    const d = req.body.destino || {};
+    const cp = String(d.cp || '').replace(/\D/g, '');
+    if (!/^\d{5}$/.test(cp)) return res.status(400).json({ message: 'Escribe el código postal de 5 dígitos' });
+    const estado = envia.codigoEstado(d.estado);
+    const destino = { cp, ciudad: String(d.ciudad || '').trim().slice(0, 80), estado, colonia: String(d.colonia || '').trim().slice(0, 100),
+        calle: String(d.calle || '').trim().slice(0, 120), numero: String(d.numero || '').trim().slice(0, 20),
+        // Para la guía (no cambian el precio): quién recibe, teléfono y referencias.
+        nombre: String(d.nombre || '').trim().slice(0, 80), telefono: envia.telefono(d.telefono), referencias: String(d.referencias || '').trim().slice(0, 120) };
+    const [promos, imps] = await Promise.all([promocionesVigentes(), impuestosActivos()]);
+    const base = cotizarLineas(lineas, promos, imps).base_impuestos;
+
+    let opciones = [], aviso = null;
+    if (envia.configurado()) {
+        if (!estado || destino.ciudad.length < 2) return res.status(400).json({ message: 'Falta la ciudad o el estado de la dirección' });
+        const paquete = paqueteDeProductos(lineas.map((l) => l.empaque));
+        try {
+            const r = await envia.cotizar({ destino: { cp, ciudad: destino.ciudad, estado, colonia: destino.colonia }, paquete, contenido: lineas[0].nombre, valor: base, soloCotizar: true });
+            // Una sola opción por servicio y, de cada paquetería, sin repetir el mismo precio y tiempo.
+            const vistos = new Set();
+            opciones = r.opciones.filter((o) => {
+                const k = `${o.carrier}|${o.servicio}`;
+                if (vistos.has(k)) return false;
+                vistos.add(k); return true;
+            }).slice(0, 12).map((o, i) => ({ id: String(i + 1), carrier: o.carrier, servicio: o.servicio, paqueteria: nombrePaqueteria(o.carrier),
+                descripcion: o.descripcion, entrega: o.entrega, sucursal: !!o.sucursal, precio: o.precio }));
+        } catch (e) {
+            console.error('Cotizar envío en el carrito:', e.message);
+        }
+        if (!opciones.length) aviso = 'Por ahora no pudimos consultar a las paqueterías; puedes enviarlo con nuestro envío estándar.';
+    }
+    if (!opciones.length) opciones = [opcionEstandar()];
+    const minimo = Math.min(...opciones.map((o) => o.precio));
+    const clave = crypto.randomBytes(12).toString('hex');
+    cotizacionesEnvio.set(clave, { cliente_id: clienteId, firma: firmaEnvio(lineas), cp, destino, opciones, minimo, creado: Date.now() });
+    res.json({
+        clave, aviso, gratis: base >= ENVIO_GRATIS_DESDE, gratis_desde: ENVIO_GRATIS_DESDE,
+        opciones: opciones.map((o) => ({ id: o.id, paqueteria: o.paqueteria, descripcion: o.descripcion, entrega: o.entrega, sucursal: o.sucursal,
+            precio: o.precio, precio_cliente: envioDeOpcion(o, minimo, base), mas_barata: o.precio === minimo })),
+    });
 }));
 
 // Planes de garantía para un producto (los usa el modal del catálogo)
@@ -3014,7 +3172,15 @@ const procesarCompra = asyncRoute(async (req, res) => {
             if (rc.error) throw new Error(rc.error);
             cupon = rc.cupon;
         }
-        let cot = cotizarLineas(lineas, promos, imps, { cupon });
+        // Envío: una de las opciones que se le cotizaron (precio del servidor).
+        const opcionEnvio = opcionEnvioGuardada(req.body.envio, cliente_id, lineas);
+        if (!opcionEnvio && envia.configurado()) {
+            throw Object.assign(new Error('Vuelve a elegir cómo quieres recibir tu pedido (las opciones de envío se actualizaron).'), { codigo: 'envio_vencido' });
+        }
+        if (opcionEnvio && !String(direccion_envio || '').includes(opcionEnvio.cp)) {
+            throw Object.assign(new Error('La dirección cambió: vuelve a elegir la paquetería para ese código postal.'), { codigo: 'envio_vencido' });
+        }
+        let cot = cotizarLineas(lineas, promos, imps, { cupon, opcionEnvio });
         if (cupon && cot.cupon && cot.cupon.error) throw new Error(cot.cupon.error);
         let descuento = 0;
         if (puntos_canjear > 0) {
@@ -3024,7 +3190,7 @@ const procesarCompra = asyncRoute(async (req, res) => {
             puntos_canjear = puntos_canjear - (puntos_canjear % 100);                    // solo múltiplos de 100
             descuento = Math.min(puntos_canjear * VALOR_PUNTO, cot.base_impuestos);      // nunca deja la base en negativo
             puntos_canjear = Math.round(descuento / VALOR_PUNTO);
-            cot = cotizarLineas(lineas, promos, imps, { descuentoPuntos: descuento, cupon });
+            cot = cotizarLineas(lineas, promos, imps, { descuentoPuntos: descuento, cupon, opcionEnvio });
         }
         const { subtotal, envio, total } = cot;
 
@@ -3052,6 +3218,15 @@ const procesarCompra = asyncRoute(async (req, res) => {
                 inmediato ? new Date() : null]
         );
         const pedidoId = pedido.rows[0].id;
+        if (opcionEnvio) {
+            const u = await client.query(
+                `UPDATE pedidos SET envio_carrier = $2, envio_servicio = $3, envio_servicio_nombre = $4, envio_entrega = $5, envio_sucursal = $6,
+                        envio_costo_paqueteria = $7, envio_destino = $8 WHERE id = $1
+                 RETURNING envio_carrier, envio_servicio, envio_servicio_nombre, envio_entrega, envio_sucursal`,
+                [pedidoId, opcionEnvio.carrier, opcionEnvio.servicio, opcionEnvio.carrier ? `${opcionEnvio.paqueteria} · ${opcionEnvio.descripcion}` : opcionEnvio.paqueteria,
+                    opcionEnvio.entrega || null, !!opcionEnvio.sucursal, opcionEnvio.carrier ? opcionEnvio.precio : null, JSON.stringify(destinoParaGuia(opcionEnvio.destino, req.body.envio_contacto))]);
+            Object.assign(pedido.rows[0], u.rows[0]);
+        }
         if (cupon && cot.descuento_cupon > 0) {
             await client.query('UPDATE pedidos SET cupon_id = $2, descuento_cupon = $3 WHERE id = $1', [pedidoId, cupon.id, cot.descuento_cupon]);
             await cupones.marcarUsado(client, cupon.id, pedidoId);
@@ -3119,7 +3294,7 @@ const procesarCompra = asyncRoute(async (req, res) => {
         });
     } catch (error) {
         await client.query('ROLLBACK');
-        res.status(400).json({ message: seg.mensajeSeguro(error) });
+        res.status(400).json({ message: seg.mensajeSeguro(error), ...(error.codigo ? { codigo: error.codigo } : {}) });
     } finally {
         client.release();
     }
@@ -3699,7 +3874,9 @@ app.get('/api/pedidos/:id/detalle', asyncRoute(async (req, res) => {
         [req.params.id]
     );
     const pts = await pool.query(`SELECT COALESCE(SUM(puntos), 0)::int AS n FROM movimientos_puntos WHERE pedido_id = $1 AND tipo = 'ganado'`, [req.params.id]);
-    res.json({ ...pedido.rows[0], items: items.rows, garantias: garantias.rows, puntos_ganados: pts.rows[0].n });
+    const ped = { ...pedido.rows[0] };
+    if (quien.tipo === 'cliente') delete ped.envio_costo_paqueteria;   // lo que cuesta a la tienda es interno
+    res.json({ ...ped, items: items.rows, garantias: garantias.rows, puntos_ganados: pts.rows[0].n });
 }));
 
 // Recorrido del paquete de un pedido (cliente dueño o equipo). Solo para
@@ -6393,7 +6570,20 @@ const LIMITES_PRODUCTO = {
     stock: { min: 0, max: () => Math.min(INV_MAX_MOVIMIENTO, INV_MAX_EXISTENCIA), entero: true, nombre: 'Existencias iniciales' },
     stock_minimo: { min: 0, max: 50, entero: true, nombre: 'Stock mínimo' },
     ram_gb: { min: 1, max: 2048, entero: true, nombre: 'RAM (GB)' },
+    peso_kg: { min: 0.01, max: 70, nombre: 'Peso con empaque (kg)' },
+    largo_cm: { min: 1, max: 200, nombre: 'Largo de la caja (cm)' },
+    ancho_cm: { min: 1, max: 200, nombre: 'Ancho de la caja (cm)' },
+    alto_cm: { min: 1, max: 200, nombre: 'Alto de la caja (cm)' },
 };
+// Peso y medidas de la caja del producto (para cotizar el envío). Solo se
+// tocan los que vienen; vacío = sin dato (se usa el típico de su categoría).
+const CAMPOS_EMPAQUE = ['peso_kg', 'largo_cm', 'ancho_cm', 'alto_cm'];
+async function guardarEmpaque(db, productoId, b) {
+    const campos = CAMPOS_EMPAQUE.filter((k) => b[k] !== undefined);
+    if (!campos.length) return;
+    await db.query(`UPDATE productos SET ${campos.map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1`,
+        [productoId, ...campos.map((k) => (b[k] === '' || b[k] === null ? null : Number(b[k])))]);
+}
 const LARGOS_PRODUCTO = { nombre: [2, 180], marca: [0, 80], procesador: [0, 120], almacenamiento: [0, 80],
     tarjeta_grafica: [0, 120], pantalla: [0, 80], descripcion: [0, 5000], imagen_url: [0, 1000] };
 function validarProducto(b) {
@@ -6443,6 +6633,7 @@ app.post('/api/admin/productos', asyncRoute(async (req, res) => {
             costo_unitario === undefined || costo_unitario === '' ? null : costo_unitario, destacado === true, materiales]
     );
     const nuevo = result.rows[0];
+    await guardarEmpaque(pool, nuevo.id, req.body);
     // El stock inicial también queda como movimiento (de dónde salió cada pieza)
     if (Number(nuevo.stock) > 0) {
         await pool.query(`INSERT INTO movimientos_inventario (producto_id, tipo, cantidad, motivo, motivo_tipo, usuario_id, valor)
@@ -6492,6 +6683,7 @@ app.put('/api/admin/productos/:id', asyncRoute(async (req, res) => {
             req.body.materiales === undefined ? null : Materiales.limpiar(req.body.materiales)]
     );
     if (result.rows.length === 0) return res.status(404).json({ message: 'Producto no encontrado' });
+    await guardarEmpaque(pool, previo.id, req.body);
     const cambio = diferencias({ ...previo, materiales: Materiales.texto(previo.materiales) }, { ...result.rows[0], materiales: Materiales.texto(result.rows[0].materiales) },
         ['nombre', 'precio', 'costo_unitario', 'stock_minimo', 'activo', 'proveedor_id', 'restock', 'categoria_id', 'marca', 'materiales']);
     if (cambio) {
@@ -7674,6 +7866,15 @@ async function destinoSugerido(pedido) {
     const c = pedido.cliente_id ? (await pool.query('SELECT nombre, correo, telefono FROM clientes WHERE id = $1', [pedido.cliente_id])).rows[0] || {} : {};
     const texto = String(pedido.direccion_envio || '');
     const d = { nombre: c.nombre || '', correo: c.correo || '', telefono: envia.telefono(c.telefono || ''), calle: '', numero: '', colonia: '', ciudad: '', estado: '', cp: '', referencias: '' };
+    // Lo que el cliente capturó al elegir paquetería en el carrito, campo por campo.
+    const e = pedido.envio_destino;
+    if (e && e.cp) {
+        for (const k of ['calle', 'numero', 'colonia', 'ciudad', 'cp', 'referencias']) if (e[k]) d[k] = String(e[k]);
+        if (e.estado) d.estado = envia.codigoEstado(e.estado);
+        if (e.nombre) d.nombre = e.nombre;
+        if (envia.telefono(e.telefono).length === 10) d.telefono = envia.telefono(e.telefono);
+        if (d.calle && d.numero) return d;
+    }
     let guardada = null;
     if (pedido.cliente_id && texto) {
         const dirs = (await pool.query('SELECT * FROM direcciones WHERE cliente_id = $1', [pedido.cliente_id])).rows;
@@ -7710,6 +7911,14 @@ async function destinoSugerido(pedido) {
     }
     if (interior) d.referencias = [interior, d.referencias].filter(Boolean).join(', ').slice(0, 120);
     return d;
+}
+
+// Caja del pedido con el peso y medidas de sus productos (como en el carrito).
+async function paqueteDelPedido(pedidoId) {
+    const r = await pool.query(`SELECT pi.cantidad, p.peso_kg, p.largo_cm, p.ancho_cm, p.alto_cm, p.tipo_componente, c.nombre AS categoria
+                                FROM pedido_items pi JOIN productos p ON p.id = pi.producto_id LEFT JOIN categorias c ON c.id = p.categoria_id
+                                WHERE pi.pedido_id = $1`, [pedidoId]);
+    return r.rows.length ? paqueteDeProductos(r.rows) : null;
 }
 
 const contenidoPedido = async (pedidoId) => {
@@ -7749,6 +7958,9 @@ app.get('/api/admin/pedidos/:id/envia', rutaEnvio(async (req, res) => {
         paquete: { ...envia.CFG.paquete },
         valor: Number(p.subtotal) || 0,
         contenido: cont.texto,
+        paquete_pedido: await paqueteDelPedido(p.id),
+        eleccion: p.envio_carrier ? { carrier: p.envio_carrier, servicio: p.envio_servicio, nombre: p.envio_servicio_nombre,
+            entrega: p.envio_entrega, sucursal: p.envio_sucursal, costo: p.envio_costo_paqueteria, cobrado: Number(p.envio) } : null,
         envio: e ? { carrier: e.carrier, paqueteria: nombrePaqueteria(e.carrier), servicio: e.servicio_nombre || e.servicio, guia: e.guia,
             costo: e.costo, moneda: e.moneda, etiqueta_url: e.etiqueta_url, rastreo_url: e.rastreo_url, fecha: e.fecha } : null,
     });
@@ -10237,6 +10449,26 @@ async function migrarEsquema() {
         for (const [nombre, mats] of Object.entries(Materiales.INICIALES)) {
             await pool.query('UPDATE productos SET materiales = $2 WHERE nombre = $1', [nombre, mats]);
         }
+    }
+    // Peso y medidas de la caja de cada producto (cotizar el envío con la
+    // paquetería). Los que no tienen dato toman el típico de su categoría.
+    for (const k of ['peso_kg NUMERIC(6,2)', 'largo_cm NUMERIC(6,1)', 'ancho_cm NUMERIC(6,1)', 'alto_cm NUMERIC(6,1)']) {
+        await pool.query(`ALTER TABLE productos ADD COLUMN IF NOT EXISTS ${k}`);
+    }
+    {
+        const sin = await pool.query(`SELECT p.id, c.nombre AS categoria, p.tipo_componente FROM productos p
+                                      LEFT JOIN categorias c ON c.id = p.categoria_id WHERE p.peso_kg IS NULL`);
+        for (const x of sin.rows) {
+            const e = empaqueTipico(x.categoria, x.tipo_componente);
+            await pool.query('UPDATE productos SET peso_kg = $2, largo_cm = COALESCE(largo_cm, $3), ancho_cm = COALESCE(ancho_cm, $4), alto_cm = COALESCE(alto_cm, $5) WHERE id = $1',
+                [x.id, e.peso, e.largo, e.ancho, e.alto]);
+        }
+        if (sin.rows.length) console.log(`Envíos: ${sin.rows.length} producto(s) sin peso tomaron el típico de su categoría (se cambia en Productos).`);
+    }
+    // Lo que el cliente eligió para el envío en el carrito.
+    for (const k of ['envio_carrier VARCHAR(40)', 'envio_servicio VARCHAR(60)', 'envio_servicio_nombre VARCHAR(120)',
+                     'envio_entrega VARCHAR(80)', 'envio_sucursal BOOLEAN NOT NULL DEFAULT FALSE', 'envio_costo_paqueteria NUMERIC(10,2)', 'envio_destino JSONB']) {
+        await pool.query(`ALTER TABLE pedidos ADD COLUMN IF NOT EXISTS ${k}`);
     }
     // Guías generadas con la paquetería (Envia.com). rastreo_url: página de
     // rastreo propia de esa guía (la ve el cliente; si es NULL se usa la de paqueterias.js).

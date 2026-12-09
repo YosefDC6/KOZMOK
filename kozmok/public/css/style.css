@@ -1478,6 +1478,23 @@ body:has(.cookie-bar.show) .cmp-bar { bottom: 76px; }
 .ship-bar { height: 6px; border-radius: 100px; background: var(--bg-panel-2); overflow: hidden; }
 .ship-bar > span { display: block; height: 100%; background: var(--success); transition: width .3s ease; }
 .ship-hint.free { color: var(--success); }
+/* Paso Envío del carrito: opciones de las paqueterías */
+.dir-elegida { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; margin: -4px 0 14px; line-height: 1.5; }
+.envio-opciones { margin: 6px 0 4px; }
+.envio-opciones .eo-tit { font-size: 1rem; margin: 0 0 8px; display: flex; align-items: center; gap: 6px; }
+.envio-opciones .eo-msg { font-size: .84rem; color: var(--text-muted); margin: 0 0 8px; }
+.envio-opciones .eo-msg.mal { color: var(--danger); }
+.eo-lista { display: flex; flex-direction: column; gap: 8px; }
+.eo-op { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; cursor: pointer; transition: border-color .15s, background .15s; }
+.eo-op:hover { border-color: var(--accent-light); }
+.eo-op.on { border-color: var(--accent-light); background: color-mix(in srgb, var(--accent-light) 8%, transparent); }
+.eo-op input { width: auto; margin: 0; accent-color: var(--accent-light); }
+.eo-op .eo-txt { flex: 1; font-size: .9rem; }
+.eo-op .eo-txt small { display: block; color: var(--text-muted); font-size: .78rem; margin-top: 2px; }
+.eo-op .eo-suc { display: inline-flex; align-items: center; gap: 3px; color: var(--warning, #e0a84f); }
+.eo-op .eo-precio { font-family: var(--font-mono, monospace); font-weight: 700; text-align: right; white-space: nowrap; }
+.eo-op .eo-precio em { font-style: normal; color: var(--success); }
+.eo-op .eo-precio small { display: block; font-weight: 400; font-size: .7rem; color: var(--text-muted); }
 
 .cart-line { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; }
 .cart-line .cart-thumb { width: 68px; height: 68px; object-fit: contain; background: var(--bg-panel-2); border-radius: 10px; cursor: pointer; flex-shrink: 0; }
