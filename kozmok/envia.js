@@ -205,6 +205,11 @@ function esSucursal(nombre) {
     return /ocurre|sucursal|branch/.test(partes[partes.length - 1]);
 }
 
+// Servicios "ocurre" en origen o destino: al generar la guía la paquetería
+// pide la clave de la sucursal ("Origin branch code is required..."). Kozmok
+// recoge y entrega a domicilio, así que esos servicios no se ofrecen.
+const usaSucursal = (nombre) => /ocurre|sucursal|branch/i.test(String(nombre || ''));
+
 // Cotiza con todas las paqueterías de ENVIA_PAQUETERIAS a la vez (Envia
 // acepta una por consulta). Devuelve { opciones: [...], errores: [...] }
 // con las opciones de la más barata a la más cara.
@@ -222,7 +227,8 @@ async function cotizar({ destino, paquete, contenido, valor, soloCotizar = false
             precio: precio(o.totalPrice),
             moneda: texto(o.currency || 'MXN', 5),
             sucursal: esSucursal(o.serviceDescription || o.service),
-        })).filter((o) => o.servicio && o.precio != null);
+            con_sucursal: usaSucursal(o.serviceDescription || o.service),
+        })).filter((o) => o.servicio && o.precio != null && !o.con_sucursal);
     }));
     const opciones = [];
     const errores = [];
@@ -249,7 +255,8 @@ async function generar({ destino, paquete, contenido, valor, carrier, servicio, 
     }, { timeout: 45000 });
     const g = ok ? [].concat(datos.data || [])[0] : null;
     if (!g || !g.trackingNumber) {
-        const motivo = explicar(datos);
+        let motivo = explicar(datos);
+        if (/branch code/i.test(motivo)) motivo = 'ese servicio entrega o recoge en sucursal y pide la clave de la sucursal; elige un servicio a domicilio';
         throw errorEnvia(`La paquetería no generó la guía${motivo ? ': ' + motivo : ''}`, datos, status >= 500 ? 502 : 400);
     }
     return {

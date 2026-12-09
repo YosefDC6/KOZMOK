@@ -559,8 +559,10 @@ Seguridad de sesion  (Etapa 5, detalle en 4.16 y en SEGURIDAD.md)
      para ese destino, de la mas barata a la mas cara, con el tiempo de
      entrega y el precio. El precio depende de la distancia y del peso y
      medidas de lo que se compra (de cada producto, ver 4.9).
-        * Las que dicen "Recoges en sucursal de la paqueteria" (servicios
-          "ocurre") llegan a una sucursal y el cliente va por el paquete.
+        * No se ofrecen los servicios "ocurre" (dejar o recoger el paquete
+          en una sucursal de la paqueteria): para generar su guia la
+          paqueteria pide la clave de la sucursal. Todos son de domicilio
+          a domicilio.
         * Desde $10,000 la mas barata sale "Gratis" y las demas cuestan la
           diferencia ("(diferencia)").
         * El cliente paga exactamente lo que cobra la paqueteria; el precio
