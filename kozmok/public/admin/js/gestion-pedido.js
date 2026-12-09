@@ -508,15 +508,27 @@
                     const r = await api(`/admin/pedidos/${d.id}/envia/cotizar`, { method: 'POST', body: datos() });
                     opciones = r.opciones;
                     elegida = el ? opciones.findIndex((o) => o.carrier === el.carrier && o.servicio === el.servicio) : -1;
-                    $('opciones').innerHTML = `
-                        <div style="display:flex;flex-direction:column;gap:6px">${opciones.map((o, i) => `
+                    // Si el cliente ya eligió, solo se ve su servicio; los demás quedan
+                    // detrás de "Usar otro servicio" (solo administrador, con motivo).
+                    const fila = (o, i) => `
                             <label style="display:flex;gap:10px;align-items:center;padding:8px 10px;border:1px solid ${i === elegida ? 'var(--accent-light)' : 'var(--line)'};border-radius:8px;cursor:pointer">
                                 <input type="radio" name="gg-op" value="${i}" ${i === elegida ? 'checked' : ''} />
                                 <span style="flex:1"><strong>${esc(o.paqueteria)}</strong> · ${esc(o.descripcion)}${i === elegida ? ' <em style="font-size:.74rem;color:var(--accent-light)">(la eligió el cliente)</em>' : ''}
                                     ${o.entrega ? `<span style="display:block;font-size:.76rem;color:var(--text-muted)">${esc(o.entrega)}</span>` : ''}</span>
-                                <span class="mono">${formatoMoneda(o.precio)}</span>
-                            </label>`).join('')}</div>
-                        ${r.sin_servicio && r.sin_servicio.length ? `<p style="font-size:.74rem;color:var(--text-muted);margin:6px 0 0">Sin servicio a este destino: ${r.sin_servicio.map((x) => esc(x.paqueteria)).join(', ')}.</p>` : ''}`;
+                                <span class="mono" title="Lo que cobra la paquetería a Kozmok por la guía">${formatoMoneda(o.precio)}</span>
+                            </label>`;
+                    const soloElegida = elegida >= 0;
+                    $('opciones').innerHTML = `
+                        <div style="display:flex;flex-direction:column;gap:6px">${soloElegida ? fila(opciones[elegida], elegida) : opciones.map(fila).join('')}</div>
+                        ${soloElegida ? `<p style="font-size:.76rem;color:var(--text-muted);margin:6px 0 0">El precio es lo que la paquetería le cobra a Kozmok por la guía; al cliente no se le cobra nada más (ya pagó ${formatoMoneda(el.cobrado)} de envío).</p>
+                            ${esAdmin && opciones.length > 1 ? `<button type="button" class="btn btn-ghost btn-sm" data-otros style="padding-left:0">Usar otro servicio…</button>` : ''}` : ''}
+                        ${!soloElegida && r.sin_servicio && r.sin_servicio.length ? `<p style="font-size:.74rem;color:var(--text-muted);margin:6px 0 0">Sin servicio a este destino: ${r.sin_servicio.map((x) => esc(x.paqueteria)).join(', ')}.</p>` : ''}`;
+                    const otros = ov.querySelector('[data-otros]');
+                    if (otros) otros.addEventListener('click', () => {
+                        otros.parentElement.querySelector('div').innerHTML = opciones.map(fila).join('');
+                        otros.remove();
+                        ov.querySelectorAll('input[name="gg-op"]').forEach((r2) => r2.addEventListener('change', revisarCambio));
+                    });
                     ov.querySelectorAll('input[name="gg-op"]').forEach((r2) => r2.addEventListener('change', revisarCambio));
                     revisarCambio();
                     if (el && elegida < 0) err(esAdmin ? 'El servicio que eligió el cliente ya no aparece: elige otro y escribe el motivo.'
