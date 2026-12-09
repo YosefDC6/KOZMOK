@@ -156,6 +156,7 @@
 <script src="/admin/js/admin-layout.js"></script>
 <script src="/admin/js/erp.js"></script>
 <script src="/admin/js/scm-acciones.js"></script>
+<script src="/js/estados-mx.js"></script>
 <script>
 requireAuthAdmin();
 renderAdminSidebar('ordenes-erp');
@@ -394,10 +395,10 @@ document.getElementById('metodo').addEventListener('change', notaMetodo);
 // (el CP llena ciudad, estado y colonias), cotización con las paqueterías
 // para esos productos y la opción elegida. El precio lo pone el servidor.
 let ENTREGA = 'envio';
-let ENVIO_CFG = { paqueterias: false, estados: [] };
+let ENVIO_CFG = { paqueterias: false, estados: window.ESTADOS_MX || [] };
 let ENV = { clave: null, opciones: [], sel: null, firma: '', cargando: false, error: null, aviso: null };
 let COT_ERP = null;   // totales del servidor sin envío
-api('/checkout/envios/config').then((c) => { ENVIO_CFG = c; pintarEstados(); }).catch(() => {});
+api('/checkout/envios/config').then((c) => { ENVIO_CFG = { ...c, estados: c.estados && c.estados.length ? c.estados : ENVIO_CFG.estados }; pintarEstados(); }).catch(() => {});
 
 function pintarEstados() {
     const s = document.getElementById('de-estado');

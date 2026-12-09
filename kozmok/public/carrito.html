@@ -28,6 +28,7 @@
 <script src="/js/layout.js"></script>
 <script src="/js/chatbot.js"></script>
 <script src="/js/garantia.js"></script>
+<script src="/js/estados-mx.js"></script>
 <script>
 const cliente = Sesion.cliente();
 
@@ -45,7 +46,7 @@ let ITEMS = [];          // líneas del carrito (para cotizar)
 let COT = null;          // última cotización del servidor (promociones + impuestos + envío + puntos)
 // Envío: configuración, dirección nueva que se va escribiendo y opciones de
 // las paqueterías para ese destino (ENVIO.clave + ENVIO.sel van al servidor).
-let ENVIO_CFG = { paqueterias: false, estados: [], gratis_desde: 10000, estandar: 199 };
+let ENVIO_CFG = { paqueterias: false, estados: window.ESTADOS_MX || [], gratis_desde: 10000, estandar: 199 };
 let DIR_NUEVA = {};
 let ENVIO = { clave: null, opciones: [], sel: null, firma: '', aviso: null, cargando: false, error: null };
 let MONEDERO = { saldo: 0, estado: 'activo' };
@@ -91,7 +92,7 @@ async function cargarCarrito() {
         api(`/clientes/${cliente.id}/cupones`).catch(() => []),
         api('/checkout/envios/config').catch(() => null),
     ]);
-    if (ecfg) ENVIO_CFG = ecfg;
+    if (ecfg) ENVIO_CFG = { ...ecfg, estados: ecfg.estados && ecfg.estados.length ? ecfg.estados : (window.ESTADOS_MX || []) };
     MIS_CUPONES = (cups || []).filter((c) => c.estado === 'disponible');
     if (CUPON_SEL && !MIS_CUPONES.some((c) => c.codigo === CUPON_SEL)) CUPON_SEL = '';
     MONEDERO = { saldo: Number(mon.saldo) || 0, estado: mon.estado };
