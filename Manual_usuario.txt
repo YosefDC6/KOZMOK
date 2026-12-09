@@ -1229,6 +1229,14 @@ NAVEGACION RAPIDA EN EL PANEL
              4. Elegir servicio -> "Generar guia": queda el numero de guia
                 en el pedido y el boton "Etiqueta (PDF)" para imprimirla y
                 pegarla en la caja.
+          SERVICIO QUE ELIGIO EL CLIENTE: si el pedido trae paqueteria
+          elegida (tienda o Nueva orden del ERP), la ventana lo muestra
+          ("El cliente eligio: ... Pago $..."), cotiza sola y lo deja
+          marcado. Elegir OTRO servicio solo lo puede hacer un
+          ADMINISTRADOR y pide un motivo (minimo 10 caracteres); queda en
+          los procesos internos con la diferencia de costo y en la
+          auditoria ("Guia con servicio distinto al del cliente"). A los
+          demas roles se les explica y no se les deja generar con otro.
           Con guia generada, el bloque muestra servicio y costo, la
           etiqueta, "Recorrido del paquete" (consulta a la paqueteria) y
           "Cancelar guia" (solo antes de que el pedido salga: Confirmado
@@ -1689,8 +1697,18 @@ NAVEGACION RAPIDA EN EL PANEL
                referencia ERP-XXXXXXXXXX; los puntos se acreditan cuando se
                registra el pago ("Marcar pago recibido") desde Ordenes de
                clientes.
-         - Direccion de envio (se precarga la del cliente) y notas.
-         - "Confirmar orden".
+         - ENTREGA: "Recoge en tienda (sin envio)" o "Envio a domicilio".
+           Con envio: direccion por campos (el codigo postal llena ciudad,
+           estado y colonias; quien recibe y telefono se precargan del
+           cliente y arriba se ve la direccion que tiene en el CRM) y
+           "Paqueteria": las mismas opciones y precios que ve el cliente en
+           la tienda (desde $10,000 la mas barata es gratis). El total
+           suma el envio elegido. Las opciones valen 60 minutos; si cambian
+           los productos o el CP se vuelven a consultar. Sin Envia.com
+           queda "Envio estandar" de $199.
+           Recoge en tienda: la orden queda sin direccion ni envio y no
+           pide guia al marcarla enviada/entregada.
+         - Notas y "Confirmar orden".
       Procesamiento
          - Pantalla "Procesando orden..." con barra de avance y las etapas:
            Creando orden -> Validando stock -> Actualizando inventario y
@@ -2494,6 +2512,7 @@ Endpoints utiles
    GET  /api/checkout/envios/config        estados y si se cotiza con paqueterias
    GET  /api/envios/cp/:cp                 ciudad, estado y colonias (cliente)
    POST /api/checkout/envios               {items, destino} -> {clave, opciones}
+   POST /api/admin/erp/envios              lo mismo para Nueva orden (permiso orden-nueva)
         (cotizar y comprar reciben envio: {clave, opcion}; maximo 30
         cotizaciones cada 10 minutos por cliente)
    GET  /api/pedidos/:id/rastreo           recorrido del paquete (cliente dueno o equipo)

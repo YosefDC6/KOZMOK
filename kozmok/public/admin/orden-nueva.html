@@ -81,8 +81,28 @@
                             <option value="transferencia">Transferencia bancaria (pago pendiente)</option>
                         </select>
                         <p id="metodo-nota" style="font-size:.78rem;color:var(--text-muted);margin:0 0 12px"></p>
-                        <label class="sim-lbl" for="direccion">Dirección de envío</label>
-                        <input id="direccion" style="width:100%;margin-bottom:12px" placeholder="Calle, colonia, ciudad (o 'Recoge en tienda')" />
+                        <label class="sim-lbl">Entrega</label>
+                        <div style="display:flex;gap:16px;margin-bottom:10px;font-size:.88rem">
+                            <label style="display:flex;gap:6px;align-items:center;width:auto"><input type="radio" name="entrega" value="envio" checked style="width:auto" onchange="cambiarEntrega(this.value)" /> Envío a domicilio</label>
+                            <label style="display:flex;gap:6px;align-items:center;width:auto"><input type="radio" name="entrega" value="tienda" style="width:auto" onchange="cambiarEntrega(this.value)" /> Recoge en tienda (sin envío)</label>
+                        </div>
+                        <div id="de-campos">
+                            <p id="de-registrada" style="font-size:.78rem;color:var(--text-muted);margin:0 0 8px" hidden></p>
+                            <div style="display:grid;grid-template-columns:2fr 1fr;gap:8px">
+                                <div><label class="sim-lbl">Calle</label><input id="de-calle" maxlength="120" style="width:100%" /></div>
+                                <div><label class="sim-lbl">Número</label><input id="de-numero" maxlength="20" style="width:100%" /></div>
+                                <div><label class="sim-lbl">Colonia</label><input id="de-colonia" maxlength="100" list="de-colonias" style="width:100%" oninput="programarEnvio()" /></div>
+                                <div><label class="sim-lbl">Código postal</label><input id="de-cp" maxlength="5" inputmode="numeric" style="width:100%" oninput="cpERP()" /></div>
+                                <div><label class="sim-lbl">Ciudad o municipio</label><input id="de-ciudad" maxlength="80" style="width:100%" oninput="programarEnvio()" /></div>
+                                <div><label class="sim-lbl">Estado</label><select id="de-estado" style="width:100%" onchange="programarEnvio()"><option value="">Elige…</option></select></div>
+                                <div><label class="sim-lbl">Quién recibe</label><input id="de-nombre" maxlength="80" style="width:100%" /></div>
+                                <div><label class="sim-lbl">Teléfono (10 dígitos)</label><input id="de-telefono" maxlength="15" inputmode="tel" style="width:100%" /></div>
+                                <div style="grid-column:1/-1"><label class="sim-lbl">Referencias (opcional)</label><input id="de-referencias" maxlength="120" style="width:100%" /></div>
+                            </div>
+                            <datalist id="de-colonias"></datalist>
+                            <label class="sim-lbl" style="margin-top:10px;display:block">Paquetería</label>
+                            <div id="de-opciones" class="envio-opciones" style="margin-bottom:12px"></div>
+                        </div>
                         <label class="sim-lbl" for="notas">Notas (opcional)</label>
                         <textarea id="notas" rows="2" style="width:100%" placeholder="Ej. pedido por teléfono"></textarea>
                     </div>
@@ -344,13 +364,20 @@ function pintarResumen() {
             + fila('Envío', c.envio === 0 ? 'Gratis' : formatoMoneda(c.envio))
             + `<div style="display:flex;justify-content:space-between;font-weight:700;font-size:1.15rem;border-top:1px solid var(--line);margin-top:6px;padding-top:8px"><span>Total</span><span class="mono">${formatoMoneda(c.total)}</span></div>`;
     };
-    pintarTot({ subtotal: t.subtotal, promociones: [], impuestos: [{ nombre: 'IVA', porcentaje: 16, monto: t.iva }], envio: t.envio, total: t.total });
+    void pintarTot;   // los totales con envío los pinta pintarTotalesERP()
+    COT_ERP = { subtotal: t.subtotal, promociones: [], impuestos: [{ nombre: 'IVA', porcentaje: 16, monto: t.iva }], total: t.subtotal + t.iva };
+    pintarTotalesERP();
+    // Promociones e impuestos del servidor (sin envío: ese lo da la paquetería elegida)
     api('/checkout/cotizar', { method: 'POST', body: { items: t.lineas.map((l) => ({ producto_id: l.id, cantidad: l.cantidad })) } })
-        .then(pintarTot).catch(() => {});
+        .then((c) => { COT_ERP = { ...c, total: Number(c.total) - Number(c.envio || 0) }; pintarTotalesERP(); }).catch(() => {});
     const c = CLIENTE;
     document.getElementById('res-cliente').innerHTML = `<strong>${c.nombre}</strong><div style="color:var(--text-muted)">${c.correo}${c.telefono ? ' · ' + c.telefono : ''}</div>`;
-    const dir = document.getElementById('direccion');
-    if (!dir.value) dir.value = c.direccion || '';
+    pintarEstados();
+    const n = document.getElementById('de-nombre'); if (!n.value) n.value = c.nombre || '';
+    const tel = document.getElementById('de-telefono'); if (!tel.value) tel.value = c.telefono || '';
+    const reg = document.getElementById('de-registrada');
+    reg.hidden = !c.direccion; reg.textContent = c.direccion ? 'Dirección registrada en el CRM: ' + c.direccion : '';
+    programarEnvio(0);   // si cambiaron los productos, se vuelve a cotizar
     notaMetodo();
 }
 
@@ -361,6 +388,116 @@ function notaMetodo() {
         : 'La orden queda confirmada y pagada; el cliente gana sus puntos del Club al instante.';
 }
 document.getElementById('metodo').addEventListener('change', notaMetodo);
+
+// ---------------- ENTREGA Y PAQUETERÍA ----------------
+// "Recoge en tienda" (sin envío) o envío a domicilio: dirección por campos
+// (el CP llena ciudad, estado y colonias), cotización con las paqueterías
+// para esos productos y la opción elegida. El precio lo pone el servidor.
+let ENTREGA = 'envio';
+let ENVIO_CFG = { paqueterias: false, estados: [] };
+let ENV = { clave: null, opciones: [], sel: null, firma: '', cargando: false, error: null, aviso: null };
+let COT_ERP = null;   // totales del servidor sin envío
+api('/checkout/envios/config').then((c) => { ENVIO_CFG = c; pintarEstados(); }).catch(() => {});
+
+function pintarEstados() {
+    const s = document.getElementById('de-estado');
+    if (!s || s.options.length > 1) return;
+    s.insertAdjacentHTML('beforeend', (ENVIO_CFG.estados || []).map((e) => `<option value="${e.codigo}">${e.nombre}</option>`).join(''));
+}
+const valD = (id) => (document.getElementById('de-' + id) || {}).value || '';
+const digitos = (t) => String(t || '').replace(/\D/g, '');
+function destinoERP() {
+    return { calle: valD('calle').trim(), numero: valD('numero').trim(), cp: digitos(valD('cp')), colonia: valD('colonia').trim(),
+        ciudad: valD('ciudad').trim(), estado: valD('estado'), nombre: valD('nombre').trim(), telefono: valD('telefono'), referencias: valD('referencias').trim() };
+}
+function direccionERP() {
+    const d = destinoERP();
+    const est = ((ENVIO_CFG.estados || []).find((e) => e.codigo === d.estado) || {}).nombre || d.estado;
+    return [`${d.calle} ${d.numero}`.trim(), d.colonia, d.ciudad, est, d.cp].filter(Boolean).join(', ');
+}
+function faltaEntrega() {
+    if (ENTREGA === 'tienda') return '';
+    const d = destinoERP();
+    if (!d.calle || !d.numero) return 'Escribe la calle y el número';
+    if (!/^\d{5}$/.test(d.cp)) return 'Escribe el código postal de 5 dígitos';
+    if (!d.colonia) return 'Escribe la colonia';
+    if (!d.ciudad || !d.estado) return 'Escribe la ciudad y elige el estado';
+    if (d.nombre.length < 3) return 'Escribe quién recibe';
+    if (ENVIO_CFG.paqueterias && digitos(d.telefono).replace(/^52(?=\d{10}$)/, '').length !== 10) return 'Escribe un teléfono de 10 dígitos para la paquetería';
+    if (!ENV.sel) return 'Cotiza y elige la paquetería';
+    return '';
+}
+function cambiarEntrega(v) {
+    ENTREGA = v;
+    document.getElementById('de-campos').hidden = v === 'tienda';
+    pintarTotalesERP();
+    if (v === 'envio') programarEnvio(0);
+}
+let _tEnv = null;
+function programarEnvio(ms = 600) { clearTimeout(_tEnv); _tEnv = setTimeout(cotizarEnvioERP, ms); }
+async function cpERP() {
+    const cp = digitos(valD('cp'));
+    if (cp.length === 5 && cp !== ENV.cpVisto) {
+        ENV.cpVisto = cp;
+        try {
+            const z = await api(`/admin/envios/cp/${cp}`);
+            if (z.ciudad) document.getElementById('de-ciudad').value = z.ciudad;
+            if (z.estado) document.getElementById('de-estado').value = z.estado;
+            document.getElementById('de-colonias').innerHTML = (z.colonias || []).map((c) => `<option value="${c.replace(/"/g, '&quot;')}">`).join('');
+            if (!valD('colonia') && (z.colonias || []).length === 1) document.getElementById('de-colonia').value = z.colonias[0];
+        } catch { /* a mano */ }
+    }
+    programarEnvio();
+}
+async function cotizarEnvioERP() {
+    const caja = document.getElementById('de-opciones');
+    if (!caja || ENTREGA !== 'envio') return;
+    const d = destinoERP();
+    const items = calcular().lineas.map((l) => ({ producto_id: l.id, cantidad: l.cantidad }));
+    if (!/^\d{5}$/.test(d.cp) || (ENVIO_CFG.paqueterias && (!d.ciudad || !d.estado))) {
+        ENV = { ...ENV, clave: null, opciones: [], sel: null, firma: '' };
+        caja.innerHTML = '<p class="eo-msg">Escribe la dirección con código postal para ver las paqueterías.</p>';
+        pintarTotalesERP(); return;
+    }
+    const firma = JSON.stringify([d.cp, d.ciudad, d.estado, items]);
+    if (firma === ENV.firma && ENV.clave) return pintarOpcionesERP();
+    const antes = ENV.opciones.find((o) => o.id === ENV.sel);
+    ENV = { ...ENV, firma, cargando: true, error: null };
+    pintarOpcionesERP();
+    try {
+        const r = await api('/admin/erp/envios', { method: 'POST', body: { items, destino: d } });
+        if (ENV.firma !== firma) return;
+        const misma = antes && r.opciones.find((o) => o.paqueteria === antes.paqueteria && o.descripcion === antes.descripcion);
+        ENV = { ...ENV, clave: r.clave, opciones: r.opciones, aviso: r.aviso, sel: misma ? misma.id : r.opciones.length === 1 ? r.opciones[0].id : null };
+    } catch (e) { ENV = { ...ENV, clave: null, opciones: [], sel: null, firma: '', error: e.message }; }
+    ENV.cargando = false;
+    pintarOpcionesERP();
+    pintarTotalesERP();
+}
+function pintarOpcionesERP() {
+    const caja = document.getElementById('de-opciones');
+    if (ENV.cargando) { caja.innerHTML = '<p class="eo-msg">Consultando precios con las paqueterías…</p>'; return; }
+    if (ENV.error) { caja.innerHTML = `<p class="eo-msg mal">${ENV.error} <button type="button" class="btn btn-ghost btn-sm" onclick="ENV.firma='';cotizarEnvioERP()">Reintentar</button></p>`; return; }
+    caja.innerHTML = (ENV.aviso ? `<p class="eo-msg">${ENV.aviso}</p>` : '') + `<div class="eo-lista">${ENV.opciones.map((o) => `
+        <label class="eo-op${o.id === ENV.sel ? ' on' : ''}">
+            <input type="radio" name="de-op" value="${o.id}" ${o.id === ENV.sel ? 'checked' : ''} onchange="ENV.sel=this.value;pintarOpcionesERP();pintarTotalesERP()" />
+            <span class="eo-txt"><strong>${o.paqueteria}</strong> · ${o.descripcion}<small>${o.entrega || ''}${o.sucursal ? `${o.entrega ? ' · ' : ''}<span class="eo-suc">Recoge en sucursal de la paquetería</span>` : ''}</small></span>
+            <span class="eo-precio">${o.precio_cliente === 0 ? '<em>Gratis</em>' : formatoMoneda(o.precio_cliente)}</span>
+        </label>`).join('')}</div>`;
+}
+// Totales del servidor + el envío elegido (o "Recoge en tienda").
+function pintarTotalesERP() {
+    const c = COT_ERP;
+    if (!c) return;
+    const op = ENV.opciones.find((o) => o.id === ENV.sel);
+    const envio = ENTREGA === 'tienda' ? 0 : op ? Number(op.precio_cliente) : null;
+    const fila = (a, b, st = 'color:var(--text-muted)') => `<div style="display:flex;justify-content:space-between;${st}"><span>${a}</span><span class="mono">${b}</span></div>`;
+    document.getElementById('totales').innerHTML = fila('Subtotal', formatoMoneda(c.subtotal), '')
+        + c.promociones.map((p) => fila(p.nombre, '-' + formatoMoneda(p.monto), 'color:var(--success)')).join('')
+        + c.impuestos.map((i) => fila(`${i.nombre} ${Number(i.porcentaje)}%`, formatoMoneda(i.monto))).join('')
+        + fila('Envío', ENTREGA === 'tienda' ? 'Recoge en tienda' : envio == null ? 'Elige paquetería' : envio === 0 ? 'Gratis' : formatoMoneda(envio))
+        + `<div style="display:flex;justify-content:space-between;font-weight:700;font-size:1.15rem;border-top:1px solid var(--line);margin-top:6px;padding-top:8px"><span>Total</span><span class="mono">${formatoMoneda(Number(c.total) + (envio || 0))}</span></div>`;
+}
 
 // ---------------- PROCESAMIENTO ----------------
 const ETAPAS = ['Creando orden', 'Validando stock', 'Actualizando inventario y registrando movimientos', 'Guardando historial', 'Finalizando operación'];
@@ -381,6 +518,8 @@ async function confirmarOrden() {
     if (enviando) return;
     const t = calcular();
     if (!CLIENTE || t.lineas.length === 0) return;
+    const faltaE = faltaEntrega();
+    if (faltaE) return toast(faltaE, 'warn');
     enviando = true;
     paso = 4; pintarPasos();
     mostrar('paso-proc');
@@ -395,7 +534,10 @@ async function confirmarOrden() {
             cliente_id: CLIENTE.id,
             items: t.lineas.map((l) => ({ producto_id: l.id, cantidad: l.cantidad })),
             metodo: document.getElementById('metodo').value,
-            direccion_envio: document.getElementById('direccion').value.trim(),
+            entrega: ENTREGA,
+            direccion_envio: ENTREGA === 'tienda' ? null : direccionERP(),
+            envio: ENTREGA === 'tienda' || !ENV.sel ? undefined : { clave: ENV.clave, opcion: ENV.sel },
+            envio_contacto: ENTREGA === 'tienda' ? undefined : destinoERP(),
             notas: document.getElementById('notas').value.trim(),
         },
     }).then((r) => ({ ok: true, r }), (e) => ({ ok: false, e }));

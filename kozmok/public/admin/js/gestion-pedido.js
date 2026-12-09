@@ -446,6 +446,10 @@
                     <p style="font-size:.76rem;color:var(--text-muted);margin:0 0 12px">Contenido: ${esc(info.contenido)} · valor declarado ${formatoMoneda(info.valor)}${info.paquete_pedido ? ' · peso y caja calculados con los productos' : ''}</p>
                     <button class="btn btn-outline btn-sm" data-cotizar style="width:100%">${ic('search', 14)} Cotizar con ${esc((info.paqueterias || []).map((p) => p.nombre).join(', '))}</button>
                     <div data-opciones style="margin-top:10px"></div>
+                    <div data-motivo hidden style="margin-top:10px">
+                        <label class="sim-lbl">Motivo para usar otro servicio (queda en la bitácora y la auditoría)</label>
+                        <textarea class="pd-input" data-f-motivo rows="2" maxlength="300" placeholder="Ej. el servicio que eligió ya no llega a ese código postal"></textarea>
+                    </div>
                     <div data-err style="color:var(--danger);font-size:.8rem;min-height:1.2em;margin:6px 0 10px"></div>
                     <div class="confirm-actions">
                         <button class="btn btn-outline btn-sm" data-x>Cancelar</button>
@@ -459,12 +463,22 @@
             const err = (m) => { $('err').textContent = m || ''; };
             const cerrarV = (val) => { ov.classList.remove('open'); setTimeout(() => ov.remove(), 200); resolve(val); };
             let opciones = [];
+            let elegida = -1;   // índice del servicio que eligió el cliente en las opciones
+            const esAdmin = (Sesion.usuario() || {}).rol === 'admin';
+            // Otro servicio distinto al que eligió (y pagó) el cliente: solo admin y con motivo.
+            function revisarCambio() {
+                const sel = ov.querySelector('input[name="gg-op"]:checked');
+                const cambia = !!(el && sel && Number(sel.value) !== elegida);
+                $('motivo').hidden = !(cambia && esAdmin);
+                if (cambia && !esAdmin) { err(`El cliente eligió y pagó ${el.nombre || 'otro servicio'}. Solo un administrador puede generar la guía con uno distinto.`); $('ok').disabled = true; return; }
+                err(''); $('ok').disabled = !sel;
+            }
             const datos = () => ({
                 destino: Object.fromEntries(['nombre', 'telefono', 'calle', 'numero', 'cp', 'colonia', 'ciudad', 'estado', 'referencias'].map((n) => [n, f(n).value.trim()])),
                 paquete: Object.fromEntries(['peso', 'largo', 'ancho', 'alto'].map((n) => [n, Number(f(n).value)])),
             });
             // Si cambia el destino o la caja, la cotización anterior ya no vale.
-            const invalidar = () => { if (opciones.length) { opciones = []; $('opciones').innerHTML = ''; $('ok').disabled = true; } };
+            const invalidar = () => { if (opciones.length) { opciones = []; $('opciones').innerHTML = ''; $('ok').disabled = true; $('motivo').hidden = true; } };
             ov.querySelectorAll('[data-f]').forEach((el) => el.addEventListener('input', invalidar));
 
             // Código postal → ciudad, estado y colonias.
@@ -493,7 +507,7 @@
                 try {
                     const r = await api(`/admin/pedidos/${d.id}/envia/cotizar`, { method: 'POST', body: datos() });
                     opciones = r.opciones;
-                    const elegida = el ? opciones.findIndex((o) => o.carrier === el.carrier && o.servicio === el.servicio) : -1;
+                    elegida = el ? opciones.findIndex((o) => o.carrier === el.carrier && o.servicio === el.servicio) : -1;
                     $('opciones').innerHTML = `
                         <div style="display:flex;flex-direction:column;gap:6px">${opciones.map((o, i) => `
                             <label style="display:flex;gap:10px;align-items:center;padding:8px 10px;border:1px solid ${i === elegida ? 'var(--accent-light)' : 'var(--line)'};border-radius:8px;cursor:pointer">
@@ -503,9 +517,10 @@
                                 <span class="mono">${formatoMoneda(o.precio)}</span>
                             </label>`).join('')}</div>
                         ${r.sin_servicio && r.sin_servicio.length ? `<p style="font-size:.74rem;color:var(--text-muted);margin:6px 0 0">Sin servicio a este destino: ${r.sin_servicio.map((x) => esc(x.paqueteria)).join(', ')}.</p>` : ''}`;
-                    ov.querySelectorAll('input[name="gg-op"]').forEach((r2) => r2.addEventListener('change', () => { $('ok').disabled = false; }));
-                    if (elegida >= 0) $('ok').disabled = false;
-                    else if (el) err('El servicio que eligió el cliente ya no aparece; elige otro.');
+                    ov.querySelectorAll('input[name="gg-op"]').forEach((r2) => r2.addEventListener('change', revisarCambio));
+                    revisarCambio();
+                    if (el && elegida < 0) err(esAdmin ? 'El servicio que eligió el cliente ya no aparece: elige otro y escribe el motivo.'
+                        : 'El servicio que eligió el cliente ya no aparece; un administrador debe generar la guía con otro.');
                 } catch (e) { err(e.message); }
                 b.disabled = false; b.innerHTML = `${ic('search', 14)} Cotizar de nuevo`;
             });
@@ -514,12 +529,14 @@
                 const sel = ov.querySelector('input[name="gg-op"]:checked');
                 if (!sel) return err('Elige un servicio');
                 const o = opciones[Number(sel.value)];
+                const motivo = $('motivo').hidden ? '' : ov.querySelector('[data-f-motivo]').value.trim();
+                if (!$('motivo').hidden && motivo.length < 10) return err('Escribe el motivo (mínimo 10 caracteres)');
                 const b = $('ok');
                 b.disabled = true; b.textContent = 'Generando…';
                 err('');
                 try {
                     const r = await api(`/admin/pedidos/${d.id}/envia/generar`, { method: 'POST',
-                        body: { ...datos(), carrier: o.carrier, servicio: o.servicio, servicio_nombre: o.descripcion } });
+                        body: { ...datos(), carrier: o.carrier, servicio: o.servicio, servicio_nombre: o.descripcion, motivo_cambio: motivo || undefined } });
                     toast(r.message, 'ok');
                     ov.querySelector('.confirm-box').innerHTML = `
                         <p style="margin-bottom:6px;font-weight:600">${ic('check', 16)} Guía lista</p>

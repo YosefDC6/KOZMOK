@@ -1963,21 +1963,21 @@ app.get('/api/envios/cp/:cp', requireCliente, asyncRoute(async (req, res) => {
     catch (e) { res.status(e.status && e.status < 500 ? e.status : 404).json({ message: e.status === 404 ? e.message : 'No pudimos revisar ese código postal; escribe la ciudad y el estado.' }); }
 }));
 
-// Opciones de envío para el carrito y el destino. body: { items, destino: { cp, ciudad, estado, colonia, calle, numero } }
-// Devuelve { clave, opciones: [{ id, paqueteria, descripcion, entrega, sucursal, precio, precio_cliente, mas_barata }] }.
-app.post('/api/checkout/envios', requireCliente, asyncRoute(async (req, res) => {
-    const clienteId = req.cliente.id;
-    // Cada cotización consulta a varias paqueterías: máximo 30 cada 10 minutos por cliente.
+// Opciones de envío para unos productos y un destino. `dueno` = de quién son
+// (cliente id en la tienda, 'u<id>' para el equipo en el ERP): solo él puede
+// usar la clave. Devuelve { clave, aviso, gratis, opciones: [{ id, paqueteria,
+// descripcion, entrega, sucursal, precio, precio_cliente, mas_barata }] }.
+async function cotizarOpcionesEnvio({ dueno, items, destino: d = {} }) {
+    const falla = (message, status = 400) => Object.assign(new Error(message), { status, publico: true });
+    // Cada cotización consulta a varias paqueterías: máximo 30 cada 10 minutos por persona.
     const ahora = Date.now();
-    const usos = (consultasEnvio.get(clienteId) || []).filter((t) => ahora - t < 10 * 60000);
-    if (usos.length >= 30) return res.status(429).json({ message: 'Ya consultaste muchas veces el envío; espera unos minutos.' });
-    usos.push(ahora); consultasEnvio.set(clienteId, usos);
-    const items = Array.isArray(req.body.items) ? req.body.items.slice(0, 50) : [];
-    const lineas = await lineasDeItems(items);
-    if (!lineas.length) return res.status(400).json({ message: 'Tu carrito está vacío' });
-    const d = req.body.destino || {};
+    const usos = (consultasEnvio.get(dueno) || []).filter((t) => ahora - t < 10 * 60000);
+    if (usos.length >= 30) throw falla('Ya se consultó muchas veces el envío; espera unos minutos.', 429);
+    usos.push(ahora); consultasEnvio.set(dueno, usos);
+    const lineas = await lineasDeItems(Array.isArray(items) ? items.slice(0, 50) : []);
+    if (!lineas.length) throw falla('No hay productos para enviar');
     const cp = String(d.cp || '').replace(/\D/g, '');
-    if (!/^\d{5}$/.test(cp)) return res.status(400).json({ message: 'Escribe el código postal de 5 dígitos' });
+    if (!/^\d{5}$/.test(cp)) throw falla('Escribe el código postal de 5 dígitos');
     const estado = envia.codigoEstado(d.estado);
     const destino = { cp, ciudad: String(d.ciudad || '').trim().slice(0, 80), estado, colonia: String(d.colonia || '').trim().slice(0, 100),
         calle: String(d.calle || '').trim().slice(0, 120), numero: String(d.numero || '').trim().slice(0, 20),
@@ -1988,12 +1988,12 @@ app.post('/api/checkout/envios', requireCliente, asyncRoute(async (req, res) => 
 
     let opciones = [], aviso = null;
     if (envia.configurado()) {
-        if (!estado || destino.ciudad.length < 2) return res.status(400).json({ message: 'Falta la ciudad o el estado de la dirección' });
+        if (!estado || destino.ciudad.length < 2) throw falla('Falta la ciudad o el estado de la dirección');
         const paquete = paqueteDeProductos(lineas.map((l) => l.empaque));
         try {
-            const r = await envia.cotizar({ destino: { cp, ciudad: destino.ciudad, estado, colonia: destino.colonia }, paquete, contenido: lineas[0].nombre, valor: base, soloCotizar: true });
-            // Una sola opción por servicio y, de cada paquetería, sin repetir el mismo precio y tiempo.
-            const vistos = new Set();
+            const r = await envia.cotizar({ destino: { cp, ciudad: destino.ciudad, estado, colonia: destino.colonia }, paquete,
+                contenido: lineas[0].nombre, valor: base, soloCotizar: true });
+            const vistos = new Set();   // una sola opción por servicio
             opciones = r.opciones.filter((o) => {
                 const k = `${o.carrier}|${o.servicio}`;
                 if (vistos.has(k)) return false;
@@ -2001,20 +2001,26 @@ app.post('/api/checkout/envios', requireCliente, asyncRoute(async (req, res) => 
             }).slice(0, 12).map((o, i) => ({ id: String(i + 1), carrier: o.carrier, servicio: o.servicio, paqueteria: nombrePaqueteria(o.carrier),
                 descripcion: o.descripcion, entrega: o.entrega, sucursal: !!o.sucursal, precio: o.precio }));
         } catch (e) {
-            console.error('Cotizar envío en el carrito:', e.message);
+            console.error('Cotizar envío:', e.message);
         }
         if (!opciones.length) aviso = 'Por ahora no pudimos consultar a las paqueterías; puedes enviarlo con nuestro envío estándar.';
     }
     if (!opciones.length) opciones = [opcionEstandar()];
     const minimo = Math.min(...opciones.map((o) => o.precio));
     const clave = crypto.randomBytes(12).toString('hex');
-    cotizacionesEnvio.set(clave, { cliente_id: clienteId, firma: firmaEnvio(lineas), cp, destino, opciones, minimo, creado: Date.now() });
-    res.json({
+    cotizacionesEnvio.set(clave, { cliente_id: dueno, firma: firmaEnvio(lineas), cp, destino, opciones, minimo, creado: Date.now() });
+    return {
         clave, aviso, gratis: base >= ENVIO_GRATIS_DESDE, gratis_desde: ENVIO_GRATIS_DESDE,
         opciones: opciones.map((o) => ({ id: o.id, paqueteria: o.paqueteria, descripcion: o.descripcion, entrega: o.entrega, sucursal: o.sucursal,
             precio: o.precio, precio_cliente: envioDeOpcion(o, minimo, base), mas_barata: o.precio === minimo })),
-    });
-}));
+    };
+}
+const responderEnvios = (dueno) => asyncRoute(async (req, res) => {
+    try { res.json(await cotizarOpcionesEnvio({ dueno: dueno(req), items: req.body.items, destino: req.body.destino })); }
+    catch (e) { if (!e.publico) throw e; res.status(e.status).json({ message: e.message }); }
+});
+// Carrito de la tienda. body: { items, destino: { cp, ciudad, estado, colonia, calle, numero, nombre, telefono, referencias } }
+app.post('/api/checkout/envios', requireCliente, responderEnvios((req) => req.cliente.id));
 
 // Planes de garantía para un producto (los usa el modal del catálogo)
 app.get('/api/productos/:id/garantias', asyncRoute(async (req, res) => {
@@ -5013,7 +5019,7 @@ const PERMISOS_API = [
     { ruta: /^\/facturas(\/|$)/,                       metodos: TODO, permisos: ['pedidos', 'ordenes-erp'] },
     { ruta: /^\/devoluciones(\/|$)/,                   metodos: TODO, permisos: ['devoluciones', 'pedidos', 'ordenes-erp', 'inventario'] },
     { ruta: /^\/pedidos\/\d+(\/|$)/,                   metodos: TODO, permisos: ['pedidos', 'ordenes-erp', 'ordenes-compra'] },
-    { ruta: /^\/envios\/cp\/\d{5}$/,                     metodos: LEER, permisos: ['pedidos', 'ordenes-erp', 'ordenes-compra'] },
+    { ruta: /^\/envios\/cp\/\d{5}$/,                     metodos: LEER, permisos: ['pedidos', 'ordenes-erp', 'ordenes-compra', 'orden-nueva'] },
     // SCM
     { ruta: /^\/metricas-productos$/,                  metodos: LEER, permisos: ['dashboard', 'scm', 'inventario', 'reportes-scm', 'productos'] },
     { ruta: /^\/productos(\/|$)/,                      metodos: LEER, permisos: ['productos', 'inventario', 'logistica', 'scm', 'ordenes-compra', 'movimientos'] },
@@ -5028,6 +5034,7 @@ const PERMISOS_API = [
     // ERP
     { ruta: /^\/erp\/(clientes|productos)$/,            metodos: ['POST', 'PUT', 'DELETE'], permisos: ['orden-nueva'] },
     { ruta: /^\/erp\/ordenes(\/procesar)?$/,            metodos: ['POST'], permisos: ['orden-nueva'] },
+    { ruta: /^\/erp\/envios$/,                         metodos: ['POST'], permisos: ['orden-nueva'] },
     { ruta: /^\/erp\/ordenes\/\d+\/(estado|guia)$/,      metodos: ['PUT'], permisos: ['ordenes-erp'] },
     { ruta: /^\/erp\/estado$/,                          metodos: ['PUT'], permisos: ['nivel-erp'] },
     { ruta: /^\/erp\/reportes\/guardados(\/|$)/,        metodos: TODO, permisos: ['reportes-erp'] },
@@ -7995,6 +8002,14 @@ app.post('/api/admin/pedidos/:id/envia/generar', rutaEnvio(async (req, res) => {
     if (await envioActivo(pool, p.id)) throw new Error('Este pedido ya tiene una guía generada; cancélala antes de generar otra');
     const cont = await contenidoPedido(p.id);
     const { destino, paquete, carrier, servicio } = req.body || {};
+    // El servicio lo eligió (y pagó) el cliente: otro distinto solo lo usa un
+    // administrador y con motivo, y queda en la bitácora con la diferencia de costo.
+    const motivoCambio = String((req.body && req.body.motivo_cambio) || '').trim().slice(0, 300);
+    const cambiaServicio = !!p.envio_carrier && (String(carrier || '').toLowerCase() !== p.envio_carrier || String(servicio || '') !== String(p.envio_servicio || ''));
+    if (cambiaServicio) {
+        if (req.usuario.rol !== 'admin') throw new Error('El cliente eligió y pagó otro servicio de envío. Solo un administrador puede generar la guía con uno distinto.');
+        if (motivoCambio.length < 10) throw new Error('Escribe por qué se cambia el servicio que eligió el cliente (mínimo 10 caracteres)');
+    }
     const g = await envia.generar({ destino, paquete, contenido: cont.texto, valor: p.subtotal, carrier, servicio, referencia: p.numero_orden });
     const transportista = nombrePaqueteria(g.carrier);
     const servicioNombre = String((req.body && req.body.servicio_nombre) || g.servicio).slice(0, 120);
@@ -8010,10 +8025,13 @@ app.post('/api/admin/pedidos/:id/envia/generar', rutaEnvio(async (req, res) => {
             [p.id, envia.CFG.modo, g.carrier, g.servicio, servicioNombre, g.guia, g.etiqueta_url, g.rastreo_url, g.precio, g.moneda,
                 JSON.stringify(destino || {}), JSON.stringify(paquete || {}), req.usuario.id]);
         await client.query('UPDATE pedidos SET numero_guia = $2, transportista = $3, rastreo_url = $4 WHERE id = $1', [p.id, g.guia, transportista, g.rastreo_url]);
-        await registrarProceso(client, p.id, 'envio', `Guía generada con ${transportista} (${servicioNombre}): ${g.guia}${g.precio != null ? ` · costo ${formatoMXN(g.precio)}` : ''}`,
+        const dif = cambiaServicio && g.precio != null && p.envio_costo_paqueteria != null ? redondear(g.precio - Number(p.envio_costo_paqueteria)) : null;
+        await registrarProceso(client, p.id, 'envio', `Guía generada con ${transportista} (${servicioNombre}): ${g.guia}${g.precio != null ? ` · costo ${formatoMXN(g.precio)}` : ''}`
+            + (cambiaServicio ? `. Servicio distinto al que eligió el cliente (${p.envio_servicio_nombre})${dif != null ? `; diferencia de costo ${dif >= 0 ? '+' : '−'}${formatoMXN(Math.abs(dif))}` : ''}. Motivo: ${motivoCambio}` : ''),
             { usuarioId: req.usuario.id, automatico: false });
-        await auditar(client, req, { accion: 'pedido_guia_generada', entidad: 'pedido', entidad_id: p.numero_orden,
-            antes: { guia: actual.numero_guia, transportista: actual.transportista }, despues: { guia: g.guia, transportista, servicio: servicioNombre, costo: g.precio } });
+        await auditar(client, req, { accion: cambiaServicio ? 'pedido_guia_otro_servicio' : 'pedido_guia_generada', entidad: 'pedido', entidad_id: p.numero_orden,
+            antes: { guia: actual.numero_guia, transportista: actual.transportista, ...(cambiaServicio ? { servicio_cliente: p.envio_servicio_nombre, costo_cotizado: p.envio_costo_paqueteria } : {}) },
+            despues: { guia: g.guia, transportista, servicio: servicioNombre, costo: g.precio }, motivo: cambiaServicio ? motivoCambio : null });
         await client.query('COMMIT');
     } catch (e) {
         await client.query('ROLLBACK');
@@ -8429,8 +8447,16 @@ app.get('/api/admin/erp/productos-consulta/:id', asyncRoute(async (req, res) => 
 // transacción: si algo falla (p. ej. stock insuficiente) no se guarda nada.
 // POST /erp/ordenes y POST /erp/ordenes/procesar (nombre del documento):
 // Crear Orden → Reducir stock → Registrar movimiento → Guardar historial.
+// Nueva orden del ERP (venta por teléfono o mostrador con envío).
+app.post('/api/admin/erp/envios', requirePermiso('orden-nueva'), responderEnvios((req) => 'u' + req.usuario.id));
+
 const procesarOrdenERP = asyncRoute(async (req, res) => {
-    const { cliente_id, items, direccion_envio, notas } = req.body;
+    const { cliente_id, items, notas } = req.body;
+    // Entrega: 'tienda' = se lo lleva en mostrador (sin envío); 'envio' = con
+    // la paquetería cotizada en este paso (req.body.envio = { clave, opcion }).
+    const enTienda = req.body.entrega === 'tienda';
+    // Sin dirección no se pide guía al marcarla "enviada"; la entrega queda en envio_servicio_nombre.
+    const direccion_envio = enTienda ? null : String(req.body.direccion_envio || '').trim().slice(0, 200);
     const metodo = METODOS_ERP[req.body.metodo] ? req.body.metodo : 'efectivo';
     const lineas = (Array.isArray(items) ? items : [])
         .map((i) => ({ producto_id: Number(i.producto_id), cantidad: Math.floor(Number(i.cantidad)) }))
@@ -8463,7 +8489,15 @@ const procesarOrdenERP = asyncRoute(async (req, res) => {
         // 2) Crear la orden.
         // Mismas promociones e impuestos que la tienda en línea (Etapa 4).
         const [promos, imps] = await Promise.all([promocionesVigentes(client), impuestosActivos(client)]);
-        const cot = cotizarLineas(detalle, promos, imps);
+        let opcionEnvio;
+        if (enTienda) opcionEnvio = { precio: 0, minimo: 0, paqueteria: 'Recoge en tienda', descripcion: '', entrega: '' };
+        else {
+            if (!direccion_envio) throw new Error('Escribe la dirección de envío o marca que recoge en tienda');
+            opcionEnvio = opcionEnvioGuardada(req.body.envio, 'u' + req.usuario.id, detalle) || undefined;
+            if (!opcionEnvio && envia.configurado()) throw new Error('Cotiza y elige la paquetería del envío (las opciones vencen a los 60 minutos)');
+            if (opcionEnvio && !direccion_envio.includes(opcionEnvio.cp)) throw new Error('La dirección cambió: vuelve a cotizar el envío para ese código postal');
+        }
+        const cot = cotizarLineas(detalle, promos, imps, { opcionEnvio });
         subtotal = cot.subtotal;
         const impuestos = cot.impuestos_total;
         const envio = cot.envio;
@@ -8484,7 +8518,20 @@ const procesarOrdenERP = asyncRoute(async (req, res) => {
                 JSON.stringify(cot.impuestos), cot.descuento_promocion, metodo]
         );
         const pedido = ped.rows[0];
-        pasos.push({ clave: 'orden', texto: `Orden ${numero_orden} creada` });
+        if (enTienda) {
+            await client.query(`UPDATE pedidos SET envio_servicio_nombre = 'Recoge en tienda' WHERE id = $1`, [pedido.id]);
+            pedido.envio_servicio_nombre = 'Recoge en tienda';
+        } else if (opcionEnvio && opcionEnvio.cp) {
+            const u = await client.query(
+                `UPDATE pedidos SET envio_carrier = $2, envio_servicio = $3, envio_servicio_nombre = $4, envio_entrega = $5, envio_sucursal = $6,
+                        envio_costo_paqueteria = $7, envio_destino = $8 WHERE id = $1
+                 RETURNING envio_carrier, envio_servicio, envio_servicio_nombre, envio_entrega, envio_sucursal`,
+                [pedido.id, opcionEnvio.carrier, opcionEnvio.servicio, opcionEnvio.carrier ? `${opcionEnvio.paqueteria} · ${opcionEnvio.descripcion}` : opcionEnvio.paqueteria,
+                    opcionEnvio.entrega || null, !!opcionEnvio.sucursal, opcionEnvio.carrier ? opcionEnvio.precio : null,
+                    JSON.stringify(destinoParaGuia(opcionEnvio.destino, req.body.envio_contacto))]);
+            Object.assign(pedido, u.rows[0]);
+        }
+        pasos.push({ clave: 'orden', texto: `Orden ${numero_orden} creada${enTienda ? ' (recoge en tienda, sin envío)' : pedido.envio_servicio_nombre ? ` · envío ${pedido.envio_servicio_nombre}` : ''}` });
 
         // 3) Partidas + descuento de stock + movimiento de inventario.
         for (const d of cot.lineas) {
