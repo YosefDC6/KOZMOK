@@ -7773,11 +7773,13 @@ async function avisarGuia(pedidoId, { corregida = false } = {}) {
         bajaUrl: bajaUrlDe(null, p.token_baja, 'estado_pedidos'),
     });
 }
-const textoRastreo = (ras) => ras.directo ? 'Con el botón de abajo ves en la página de la paquetería dónde viene tu paquete.'
+const textoRastreo = (ras) => ras.directo ? (String(ras.url).startsWith('/') ? 'Con el botón de abajo ves en tu cuenta por dónde va tu paquete.' : 'Con el botón de abajo ves en la página de la paquetería dónde viene tu paquete.')
     : ras.url ? `Copia el número de guía y pégalo en la página de rastreo de ${ras.nombre}: ${ras.url}`
     : `Rastréalo con ese número en la página de ${ras.nombre}.`;
+// Enlaces propios ("/pedidos.html?...") llevan la dirección de la tienda en el correo.
+const urlAbsoluta = (u) => (String(u || '').startsWith('/') ? urlBase(null) + u : u);
 const botonRastreo = (ras, pedidoId) => ras && ras.url
-    ? { texto: 'Rastrear mi paquete', url: ras.url }
+    ? { texto: 'Rastrear mi paquete', url: urlAbsoluta(ras.url) }
     : { texto: 'Ver mi pedido', url: `${urlBase(null)}/pedidos.html?pedido=${pedidoId}` };
 
 // Agregar o corregir la guía sin cambiar el estado (p. ej. se marcó enviado
@@ -7827,6 +7829,8 @@ app.put('/api/admin/erp/ordenes/:id/guia', guardarGuia);
 // consulta cada RASTREO_MIN minutos por guía).
 // ---------------------------------------------------------
 const RASTREO_MIN = 10;
+// Recorrido dentro de la tienda (cuando la paquetería no da una página que abra).
+const rastreoPropio = (pedidoId) => `/pedidos.html?pedido=${Number(pedidoId)}&recorrido=1`;
 // Como asyncRoute, pero los avisos de validación y de la paquetería llegan
 // al panel con su mensaje (no como "error interno").
 const rutaEnvio = (fn) => asyncRoute(async (req, res, next) => {
@@ -8013,6 +8017,8 @@ app.post('/api/admin/pedidos/:id/envia/generar', rutaEnvio(async (req, res) => {
     const g = await envia.generar({ destino, paquete, contenido: cont.texto, valor: p.subtotal, carrier, servicio, referencia: p.numero_orden });
     const transportista = nombrePaqueteria(g.carrier);
     const servicioNombre = String((req.body && req.body.servicio_nombre) || g.servicio).slice(0, 120);
+    // Sin página de la paquetería (sandbox): "Rastrear" abre el recorrido en Mis pedidos.
+    const rastreoUrl = g.rastreo_url || rastreoPropio(p.id);
     const client = await pool.connect();
     try {
         await client.query('BEGIN');
@@ -8024,7 +8030,7 @@ app.post('/api/admin/pedidos/:id/envia/generar', rutaEnvio(async (req, res) => {
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'Created',$13)`,
             [p.id, envia.CFG.modo, g.carrier, g.servicio, servicioNombre, g.guia, g.etiqueta_url, g.rastreo_url, g.precio, g.moneda,
                 JSON.stringify(destino || {}), JSON.stringify(paquete || {}), req.usuario.id]);
-        await client.query('UPDATE pedidos SET numero_guia = $2, transportista = $3, rastreo_url = $4 WHERE id = $1', [p.id, g.guia, transportista, g.rastreo_url]);
+        await client.query('UPDATE pedidos SET numero_guia = $2, transportista = $3, rastreo_url = $4 WHERE id = $1', [p.id, g.guia, transportista, rastreoUrl]);
         const dif = cambiaServicio && g.precio != null && p.envio_costo_paqueteria != null ? redondear(g.precio - Number(p.envio_costo_paqueteria)) : null;
         await registrarProceso(client, p.id, 'envio', `Guía generada con ${transportista} (${servicioNombre}): ${g.guia}${g.precio != null ? ` · costo ${formatoMXN(g.precio)}` : ''}`
             + (cambiaServicio ? `. Servicio distinto al que eligió el cliente (${p.envio_servicio_nombre})${dif != null ? `; diferencia de costo ${dif >= 0 ? '+' : '−'}${formatoMXN(Math.abs(dif))}` : ''}. Motivo: ${motivoCambio}` : ''),
@@ -8043,7 +8049,7 @@ app.post('/api/admin/pedidos/:id/envia/generar', rutaEnvio(async (req, res) => {
     if (p.estado === 'enviado') avisarGuia(p.id, { corregida: false }).catch((e) => console.error('Aviso de guía:', e.message));
     res.json({
         message: `Guía ${g.guia} generada con ${transportista}`,
-        numero_guia: g.guia, transportista, etiqueta_url: g.etiqueta_url, rastreo_url: g.rastreo_url, costo: g.precio,
+        numero_guia: g.guia, transportista, etiqueta_url: g.etiqueta_url, rastreo_url: rastreoUrl, costo: g.precio,
     });
 }));
 
@@ -10545,6 +10551,9 @@ async function migrarEsquema() {
     fecha            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 )`);
     await pool.query('CREATE INDEX IF NOT EXISTS idx_envios_paqueteria_pedido ON envios_paqueteria(pedido_id)');
+    // La página de rastreo del sandbox de Envia (test.envia.com) no abre: esas guías usan el recorrido de Kozmok.
+    await pool.query(`UPDATE pedidos SET rastreo_url = '/pedidos.html?pedido=' || id || '&recorrido=1' WHERE rastreo_url LIKE 'https://test.envia.com/%'`);
+    await pool.query(`UPDATE envios_paqueteria SET rastreo_url = NULL WHERE rastreo_url LIKE 'https://test.envia.com/%'`);
     // Pedido sin pagar que el cliente regresó al carrito (no se muestra en Mis pedidos)
     await pool.query('ALTER TABLE pedidos ADD COLUMN IF NOT EXISTS regresado_carrito BOOLEAN NOT NULL DEFAULT FALSE');
     if (!yaHabia.rows.length) await pool.query('UPDATE pedidos SET estado_notificado = estado');

@@ -263,7 +263,9 @@ async function generar({ destino, paquete, contenido, valor, carrier, servicio, 
         carrier: String(g.carrier || c).toLowerCase(),
         servicio: String(g.service || servicio),
         guia: String(g.trackingNumber).replace(/[^A-Za-z0-9-]/g, '').slice(0, 50),
-        rastreo_url: /^https:\/\//.test(g.trackUrl || '') ? g.trackUrl : null,
+        // La página de rastreo del sandbox (test.envia.com) no abre: en pruebas
+        // el recorrido se ve dentro de Kozmok.
+        rastreo_url: CFG.modo === 'live' && /^https:\/\//.test(g.trackUrl || '') ? g.trackUrl : null,
         etiqueta_url: /^https:\/\//.test(g.label || '') ? g.label : null,
         precio: precio(g.totalPrice),
         moneda: texto(g.currency || 'MXN', 5),
@@ -292,7 +294,7 @@ async function rastrear(guias) {
             entrega_estimada: texto(t.estimatedDelivery, 30) || null,
             enviado: texto(t.shippedAt, 30) || null,
             entregado: texto(t.deliveredAt, 30) || null,
-            rastreo_url: /^https:\/\//.test(t.trackUrl || '') ? t.trackUrl : null,
+            rastreo_url: CFG.modo === 'live' && /^https:\/\//.test(t.trackUrl || '') ? t.trackUrl : null,
             eventos,
         };
     }

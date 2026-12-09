@@ -139,7 +139,7 @@
         return `<div class="pago-box pagado" style="margin-top:0">
             <h4>${ic('truck', 15)} Guía de envío</h4>
             <div class="pb-sub" style="margin:0">${esc(d.transportista || 'Paquetería')}${env && env.servicio ? ` · ${esc(env.servicio)}` : ''} · <span class="mono">${esc(d.numero_guia)}</span>
-                ${ras && ras.url ? ` · <a href="${esc(ras.url)}" target="_blank" rel="noopener">${ras.directo ? 'Rastrear' : 'Página de rastreo'}</a>` : ''}
+                ${ras && ras.url && !ras.propio ? ` · <a href="${esc(ras.url)}" target="_blank" rel="noopener">${ras.directo ? 'Rastrear' : 'Página de rastreo'}</a>` : ''}
                 ${env && env.costo != null ? `<span style="display:block;font-size:.76rem;margin-top:2px">Generada el ${formatoFecha(env.fecha)} · costo de la guía ${formatoMoneda(env.costo)}</span>` : ''}</div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
                 ${env && env.etiqueta_url ? `<a class="btn btn-outline btn-sm" href="${esc(env.etiqueta_url)}" target="_blank" rel="noopener">${ic('download', 14)} Etiqueta (PDF)</a>` : ''}

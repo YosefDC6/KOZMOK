@@ -101,7 +101,7 @@ function guiaPedido(p) {
     const r = window.Paqueterias ? Paqueterias.rastreo(p.transportista, p.numero_guia, p.rastreo_url) : { nombre: p.transportista || 'Paquetería', guia: p.numero_guia };
     const ayuda = p.estado === 'entregado' ? ''
         : p.con_recorrido ? 'Toca «Ver recorrido» para ver por dónde va tu paquete.'
-        : r.directo ? 'Toca «Rastrear» para ver en la página de la paquetería dónde viene tu paquete.'
+        : r.directo && !r.propio ? 'Toca «Rastrear» para ver en la página de la paquetería dónde viene tu paquete.'
         : r.url ? `Copia el número y pégalo en la página de rastreo de ${escHTML(r.nombre)}.`
         : `Rastréalo con este número en la página de ${escHTML(r.nombre)}.`;
     return `
@@ -113,8 +113,8 @@ function guiaPedido(p) {
                     <button class="btn btn-ghost btn-sm ge-copiar" data-g="${escHTML(r.guia)}" onclick="copiarGuia(this.dataset.g, this)" title="Copiar el número de guía">Copiar</button></div>
                 ${ayuda ? `<div class="ge-ayuda">${ayuda}</div>` : ''}
             </div>
-            ${p.con_recorrido ? `<button class="btn btn-outline btn-sm" onclick="verRecorrido(${Number(p.id)}, this)">Ver recorrido</button>` : ''}
-            ${r.url ? `<a class="btn btn-primary btn-sm" href="${escHTML(r.url)}" target="_blank" rel="noopener">${r.directo ? 'Rastrear' : 'Ir a rastreo'}</a>` : ''}
+            ${p.con_recorrido ? `<button class="btn ${r.propio ? 'btn-primary' : 'btn-outline'} btn-sm" id="btn-recorrido-${Number(p.id)}" onclick="verRecorrido(${Number(p.id)}, this)">Ver recorrido</button>` : ''}
+            ${r.url && !r.propio ? `<a class="btn btn-primary btn-sm" href="${escHTML(r.url)}" target="_blank" rel="noopener">${r.directo ? 'Rastrear' : 'Ir a rastreo'}</a>` : ''}
             <div class="ge-recorrido" id="recorrido-${Number(p.id)}" hidden></div>
         </div>`;
 }
@@ -206,6 +206,9 @@ montarCuenta('pedidos', async (panel, P) => {
         fila.classList.add('order-resaltado');
         fila.scrollIntoView({ behavior: 'smooth', block: 'start' });
         setTimeout(() => fila.classList.remove('order-resaltado'), 2600);
+        // Desde "Rastrear mi paquete" del correo: abre el recorrido.
+        const btnR = document.getElementById('btn-recorrido-' + pq);
+        if (new URLSearchParams(location.search).get('recorrido') === '1' && btnR) verRecorrido(pq, btnR);
     }
     // Desde "Devoluciones" → "Solicitar": abre el pedido y el formulario.
     const dv = Number(new URLSearchParams(location.search).get('devolver'));

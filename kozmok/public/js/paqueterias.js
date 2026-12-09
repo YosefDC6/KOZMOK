@@ -41,7 +41,8 @@
         if (!g) return null;
         const p = buscar(transportista);
         const nombre = p && p.id !== 'otra' ? p.nombre : (String(transportista || '').trim() || 'la paquetería');
-        if (/^https:\/\//.test(urlPropia || '')) return { paqueteria: p ? p.id : 'otra', nombre, guia: g, url: urlPropia, directo: true };
+        // https de la paquetería o "/pedidos.html?..." (recorrido dentro de la tienda)
+        if (/^(https:\/\/|\/[a-z])/.test(urlPropia || '')) return { paqueteria: p ? p.id : 'otra', nombre, guia: g, url: urlPropia, directo: true, propio: urlPropia.startsWith('/') };
         if (p && p.url) return { paqueteria: p.id, nombre, guia: g, url: p.url.replace('{guia}', encodeURIComponent(g)), directo: true };
         return { paqueteria: p ? p.id : 'otra', nombre, guia: g, url: (p && p.pagina) || null, directo: false };
     }
