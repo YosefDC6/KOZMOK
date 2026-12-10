@@ -9131,6 +9131,40 @@ app.get('/api/admin/erp/reportes', asyncRoute(async (req, res) => {
     res.json(await enCache(`erp:${d}:${h}`, () => reporteERP(d, h), 15000));
 }));
 
+// Envíos de los pedidos del periodo: lo que pagaron los clientes contra lo que
+// cobró la paquetería a Kozmok. La diferencia solo compara pedidos con guía
+// generada (su costo se conoce); las capturadas a mano y los que aún no la
+// tienen se cuentan aparte. Las guías canceladas no suman.
+async function reporteEnvios(desde, hasta) {
+    const r = await pool.query(`
+        WITH ped AS (
+            SELECT p.id, p.envio FROM pedidos p
+            WHERE p.estado <> 'cancelado' AND p.pago_estado = 'pagado' AND p.direccion_envio IS NOT NULL
+              AND ($1::date IS NULL OR p.fecha_pedido >= $1::date) AND ($2::date IS NULL OR p.fecha_pedido < $2::date + INTERVAL '1 day')
+        ), guias AS (
+            SELECT e.pedido_id, e.devolucion_id, e.carrier, e.costo, ped.envio FROM envios_paqueteria e JOIN ped ON ped.id = e.pedido_id
+            WHERE NOT e.cancelada AND NOT e.cancelacion_pendiente AND e.costo IS NOT NULL AND e.modo = $3
+        )
+        SELECT (SELECT COALESCE(SUM(envio), 0) FROM guias WHERE devolucion_id IS NULL) AS cobrado,
+               (SELECT COUNT(*)::int FROM guias WHERE devolucion_id IS NULL) AS pedidos,
+               (SELECT COALESCE(SUM(costo), 0) FROM guias WHERE devolucion_id IS NULL) AS guias,
+               (SELECT COUNT(*)::int FROM guias WHERE devolucion_id IS NOT NULL) AS cambios,
+               (SELECT COALESCE(SUM(costo), 0) FROM guias WHERE devolucion_id IS NOT NULL) AS guias_cambios,
+               (SELECT COUNT(*)::int FROM guias WHERE devolucion_id IS NULL AND envio = 0) AS gratis,
+               (SELECT COALESCE(SUM(costo), 0) FROM guias WHERE devolucion_id IS NULL AND envio = 0) AS guias_gratis,
+               (SELECT COALESCE(SUM(g.envio), 0) FROM guias g WHERE g.devolucion_id IS NULL AND EXISTS
+                    (SELECT 1 FROM devoluciones d WHERE d.pedido_id = g.pedido_id AND d.estado = 'reembolsada' AND d.incluye_envio)) AS reembolsado,
+               (SELECT COUNT(*)::int FROM ped WHERE NOT EXISTS (SELECT 1 FROM guias g WHERE g.pedido_id = ped.id AND g.devolucion_id IS NULL)) AS sin_costo,
+               (SELECT COALESCE(SUM(envio), 0) FROM ped WHERE NOT EXISTS (SELECT 1 FROM guias g WHERE g.pedido_id = ped.id AND g.devolucion_id IS NULL)) AS sin_costo_cobrado,
+               (SELECT COALESCE(json_agg(x ORDER BY x.costo DESC), '[]') FROM
+                    (SELECT carrier, COUNT(*)::int AS guias, SUM(costo)::float AS costo FROM guias GROUP BY carrier) x) AS por_paqueteria`, [desde, hasta, envia.CFG.modo]);
+    const e = r.rows[0];
+    for (const k of ['cobrado', 'guias', 'guias_cambios', 'guias_gratis', 'reembolsado', 'sin_costo_cobrado']) e[k] = redondear(e[k]);
+    e.diferencia = redondear(e.cobrado - e.reembolsado - e.guias - e.guias_cambios);
+    e.por_paqueteria = e.por_paqueteria.map((x) => ({ ...x, paqueteria: nombrePaqueteria(x.carrier), costo: redondear(x.costo) }));
+    return e;
+}
+
 async function reporteERP(desde, hasta) {
     const rango = `($1::date IS NULL OR p.fecha_pedido >= $1::date) AND ($2::date IS NULL OR p.fecha_pedido < $2::date + INTERVAL '1 day')`;
 
@@ -9185,6 +9219,7 @@ async function reporteERP(desde, hasta) {
         mas_vendidos: await masVendidosERP(6, desde, hasta),
         ordenes_por_estado: porEstado.rows,
         inventario_rotacion: rot,
+        envios: await reporteEnvios(desde, hasta),
         nivel: await nivelERP(),
     });
 }

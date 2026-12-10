@@ -1783,6 +1783,11 @@ NAVEGACION RAPIDA EN EL PANEL
       - Graficas: ventas por mes (6 meses, por canal), productos mas
         vendidos, inventario disponible por rotacion (alta / media / baja,
         segun lo vendido en 90 dias contra el stock) y ordenes por estado.
+      - COSTO DE ENVIOS: de los pedidos del periodo, lo cobrado a clientes
+        menos lo reembolsado, las guias de pedidos y las de cambios; la
+        diferencia es lo que puso (o le quedo a) Kozmok. Las guias canceladas
+        no suman. Los pedidos sin guia o con guia a mano se cuentan aparte
+        (no se conoce su costo). No incluye cargos posteriores (sobrepeso).
       - Resumen del nivel ERP y bloque de integracion entre modulos.
       - "Exportar CSV": todos los indicadores del periodo.
       - Reportes guardados: "Guardar este periodo" guarda una foto de los

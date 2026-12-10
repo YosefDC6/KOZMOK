@@ -61,6 +61,12 @@
             </div>
         </div>
 
+        <div class="card" id="card-envios">
+            <h3>Costo de envíos</h3>
+            <p>Lo que pagaron los clientes contra lo que cobró la paquetería, de los pedidos del periodo.</p>
+            <div id="envios-rep" style="overflow-x:auto"></div>
+        </div>
+
         <div class="card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
                 <div>
@@ -128,6 +134,15 @@ function exportar() {
         ...DATA.mas_vendidos.map((p) => ({ seccion: 'Más vendidos', indicador: p.nombre, valor: p.unidades })),
         ...['alta', 'media', 'baja'].map((g) => ({ seccion: 'Inventario disponible (unidades)', indicador: 'Rotación ' + g, valor: DATA.inventario_rotacion[g].unidades })),
         ...['alta', 'media', 'baja'].map((g) => ({ seccion: 'Inventario disponible (valor)', indicador: 'Rotación ' + g, valor: DATA.inventario_rotacion[g].valor })),
+        ...(DATA.envios ? [
+            { seccion: 'Envíos', indicador: 'Cobrado a clientes (pedidos con guía)', valor: DATA.envios.cobrado },
+            { seccion: 'Envíos', indicador: 'Envío reembolsado', valor: DATA.envios.reembolsado },
+            { seccion: 'Envíos', indicador: 'Guías de pedidos', valor: DATA.envios.guias },
+            { seccion: 'Envíos', indicador: 'Guías de cambios por devolución', valor: DATA.envios.guias_cambios },
+            { seccion: 'Envíos', indicador: 'Diferencia', valor: DATA.envios.diferencia },
+            { seccion: 'Envíos', indicador: 'Pedidos sin costo de guía registrado', valor: DATA.envios.sin_costo },
+            ...DATA.envios.por_paqueteria.map((x) => ({ seccion: 'Envíos por paquetería', indicador: x.paqueteria, valor: x.costo })),
+        ] : []),
         { seccion: 'Nivel ERP', indicador: 'Nivel actual', valor: NIVEL_LABEL[DATA.nivel.nivel] },
     ];
     descargarCSV('reportes-erp', filas);
@@ -170,6 +185,8 @@ async function pintar(DATA, METRICAS) {
     if (graficas['chart-ventas']) graficas['chart-ventas'].destroy();
     graficas['chart-ventas'] = graficaVentasMes(document.getElementById('chart-ventas'), DATA.ventas_por_mes);
 
+    pintarEnvios(DATA.envios);
+
     document.getElementById('sub-vendidos').textContent = DATA.rango.desde || DATA.rango.hasta ? 'Unidades en el periodo seleccionado.' : 'Unidades de todo el histórico.';
     renderBarrasH(document.getElementById('mas-vendidos'), DATA.mas_vendidos);
 
@@ -209,6 +226,28 @@ async function pintar(DATA, METRICAS) {
     // El bloque de integración usa los mismos totales del dashboard ERP.
     const res = await api('/admin/erp/resumen');
     renderIntegracion(document.getElementById('integracion'), res.kpis);
+}
+
+// Con centavos: el costo de una guía casi nunca es cerrado.
+const pesos = (v) => (v < 0 ? '−' : '') + '$' + Math.abs(Number(v) || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function pintarEnvios(e) {
+    document.getElementById('card-envios').hidden = !e;   // los reportes guardados antes no lo traen
+    if (!e) return;
+    const fila = (t, sub, v, estilo = '') => `<tr><td>${t}${sub ? `<div style="font-size:.76rem;color:var(--text-muted)">${sub}</div>` : ''}</td><td class="mono" style="text-align:right;${estilo}">${v}</td></tr>`;
+    const n = (c, uno, varios) => `${c} ${c === 1 ? uno : varios}`;
+    document.getElementById('envios-rep').innerHTML = `
+        <table>
+            <tbody>
+                ${fila('Cobrado a clientes', n(e.pedidos, 'pedido con guía', 'pedidos con guía'), pesos(e.cobrado))}
+                ${e.reembolsado ? fila('Envío reembolsado', 'Devoluciones por culpa de la tienda', pesos(-e.reembolsado)) : ''}
+                ${fila('Guías de pedidos', e.gratis ? `${pesos(e.guias_gratis)} de ${n(e.gratis, 'pedido', 'pedidos')} con envío gratis` : '', pesos(-e.guias))}
+                ${fila('Guías de cambios por devolución', n(e.cambios, 'guía', 'guías'), pesos(-e.guias_cambios))}
+                ${fila('<strong>Diferencia</strong>', e.diferencia < 0 ? 'Lo que puso Kozmok' : e.diferencia > 0 ? 'A favor de Kozmok' : '', `<strong>${pesos(e.diferencia)}</strong>`, `color:var(--${e.diferencia < 0 ? 'danger' : 'success'})`)}
+            </tbody>
+        </table>
+        ${e.por_paqueteria.length ? `<p style="font-size:.82rem;margin:10px 0 0">${e.por_paqueteria.map((x) => `${esc(x.paqueteria)}: <span class="mono">${pesos(x.costo)}</span> en ${n(x.guias, 'guía', 'guías')}`).join(' · ')}</p>` : ''}
+        ${e.sin_costo ? `<p style="font-size:.8rem;color:var(--text-muted);margin:6px 0 0">${n(e.sin_costo, 'pedido no entra', 'pedidos no entran')} en la diferencia: aún sin guía o capturada a mano, sin costo registrado (${pesos(e.sin_costo_cobrado)} cobrados de envío).</p>` : ''}
+        <p style="font-size:.76rem;color:var(--text-muted);margin:6px 0 0">No incluye cargos que la paquetería haga después, como el sobrepeso: esos se ven en Envia.com.</p>`;
 }
 
 async function cargarGuardados() {
