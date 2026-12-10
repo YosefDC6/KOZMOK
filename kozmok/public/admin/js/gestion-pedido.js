@@ -688,6 +688,36 @@
         </div>`;
     }
 
-    window.GestionPedido = { abrir, cerrar, mover, cancelar, guia, registrarPago: () => registrarPago(false), historial,
+    // Al día sin recargar: el estado también cambia desde otra pestaña, otra
+    // persona, la tienda o la paquetería. Cada EN_VIVO_MS, y al volver a la
+    // ventana, se recarga la lista de la página (enVivo) y, si el pedido
+    // abierto cambió, también su ventana (sin interrumpir si hay otra encima).
+    const EN_VIVO_MS = 15000;
+    let recargarLista = null, revisando = false, ultima = Date.now();
+    const huella = (d) => JSON.stringify([d.estado, d.pago_estado, d.pago_reportado, d.numero_guia, d.transportista]);
+    async function ponerAlDia() {
+        if (document.hidden || revisando) return;
+        revisando = true; ultima = Date.now();
+        try {
+            if (recargarLista) await recargarLista();
+            const el = document.getElementById('modal-gestion-pedido');
+            if (el && el.classList.contains('open') && actual && !document.querySelector('.confirm-overlay')) {
+                const antes = actual;
+                const d = await api(`/admin/pedidos/${antes.id}`);
+                if (actual === antes && huella(d) !== huella(antes) && el.classList.contains('open') && !document.querySelector('.confirm-overlay')) {
+                    await abrir(antes.id);
+                    if (d.estado !== antes.estado) toast(`${d.numero_orden} cambió a "${d.estado}"`, 'info');
+                    if (onCambio && !recargarLista) onCambio();
+                }
+            }
+        } catch { /* sin conexión: se intenta en la siguiente vuelta */ } finally { revisando = false; }
+    }
+    setInterval(ponerAlDia, EN_VIVO_MS);
+    const alVolver = () => { if (Date.now() - ultima > 2000) ponerAlDia(); };
+    document.addEventListener('visibilitychange', alVolver);
+    window.addEventListener('focus', alVolver);
+    function enVivo(fn) { recargarLista = fn; }
+
+    window.GestionPedido = { enVivo, abrir, cerrar, mover, cancelar, guia, registrarPago: () => registrarPago(false), historial,
         generar: async () => { if (await generarGuia(actual)) refrescar(); }, cancelarGuia, cancelarPendiente, recorrido };
 })();

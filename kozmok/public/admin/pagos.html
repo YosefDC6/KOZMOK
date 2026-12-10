@@ -106,6 +106,7 @@ let tm = null;
 document.getElementById('f-buscar').addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(cargar, 250); });
 ['f-estado', 'f-metodo'].forEach((id) => document.getElementById(id).addEventListener('change', cargar));
 cargar();
+GestionPedido.enVivo(cargar);
 </script>
 </body>
 </html>

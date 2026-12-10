@@ -145,6 +145,7 @@ function avisoReabasto(r) {
 }
 
 // ---------- Listado ----------
+GestionPedido.enVivo(() => cargarPedidos());
 async function cargarPedidos() {
     const q = new URLSearchParams();
     const estado = document.getElementById('f-estado').value;

@@ -114,6 +114,7 @@ async function cargar() {
 
 // La orden se gestiona completa aquí mismo (estado del envío, pago,
 // cliente e inventario), sin salir del ERP.
+GestionPedido.enVivo(cargar);
 function verOrden(id) { GestionPedido.abrir(id, { onCambio: cargar }); }
 window.onCambioClientesERP = () => cargar();
 

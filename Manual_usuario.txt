@@ -1268,6 +1268,9 @@ NAVEGACION RAPIDA EN EL PANEL
         * Productos con su STOCK ACTUAL en el inventario (SCM), totales,
           garantias, "Movimientos de inventario que genero" y "Ver
           comprobante".
+   - SE ACTUALIZA SOLO: cada 15 segundos (y al volver a la ventana) la lista
+     y el pedido abierto toman el estado actual, sin recargar. Igual en ERP >
+     Ordenes de clientes, ERP > Dashboard, SCM > Pedidos y Pagos.
    - "Exportar CSV": descarga los pedidos tal como estan filtrados.
    - Enlace directo:  /admin/pedidos.html?open=<id>  abre ese panel.
 

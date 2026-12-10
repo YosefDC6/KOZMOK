@@ -94,6 +94,10 @@ async function cargar() {
     window._chVentas = graficaVentasMes(document.getElementById('chart-ventas'), r.ventas_por_mes);
     renderBarrasH(document.getElementById('mas-vendidos'), r.mas_vendidos);
 
+    pintarUltimas(r);
+    renderIntegracion(document.getElementById('integracion'), k);
+}
+function pintarUltimas(r) {
     document.getElementById('tabla-ultimas').innerHTML = r.ultimas_ordenes.map((o) => `
         <tr onclick="GestionPedido.abrir(${o.id}, { onCambio: cargar })" style="cursor:pointer">
             <td class="mono">${o.numero_orden}</td>
@@ -103,9 +107,9 @@ async function cargar() {
             <td class="mono">${formatoMoneda(o.total)}</td>
             <td><span class="estado-pill e-${o.estado}">${o.estado}</span></td>
         </tr>`).join('') || '<tr><td colspan="6">Todavía no hay órdenes.</td></tr>';
-
-    renderIntegracion(document.getElementById('integracion'), k);
 }
+// El estado de las órdenes se mantiene al día (sin redibujar las gráficas).
+GestionPedido.enVivo(async () => pintarUltimas(await api('/admin/erp/resumen')));
 cargar().catch((e) => toast(e.message, 'error'));
 </script>
 </body>

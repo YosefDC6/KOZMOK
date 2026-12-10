@@ -78,6 +78,7 @@ async function cargarPedidos() {
 function verDetalle(id) { GestionPedido.abrir(id, { onCambio: cargarPedidos }); }
 
 document.getElementById('f-estado').addEventListener('change', cargarPedidos);
+GestionPedido.enVivo(cargarPedidos);
 cargarPedidos().then(() => {
     const op = new URLSearchParams(location.search).get('open');
     if (op) verDetalle(Number(op));
