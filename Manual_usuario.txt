@@ -555,8 +555,9 @@ Seguridad de sesion  (Etapa 5, detalle en 4.16 y en SEGURIDAD.md)
      direccion guardada le debe venir el codigo postal, la ciudad y el
      estado (si no, se completa en Mis direcciones).
    - ELEGIR PAQUETERIA: con la direccion lista, "¿Como lo enviamos?"
-     muestra las opciones de DHL, FedEx, Estafeta, Redpack y Paquetexpress
-     para ese destino, de la mas barata a la mas cara, con el tiempo de
+     muestra las opciones de las paqueterias aliadas de Kozmok (por defecto
+     DHL y Paquetexpress; se cambian en ENVIA_PAQUETERIAS del .env) para
+     ese destino, de la mas barata a la mas cara, con el tiempo de
      entrega y el precio. El precio depende de la distancia y del peso y
      medidas de lo que se compra (de cada producto, ver 4.9).
         * No se ofrecen los servicios "ocurre" (dejar o recoger el paquete
@@ -569,9 +570,11 @@ Seguridad de sesion  (Etapa 5, detalle en 4.16 y en SEGURIDAD.md)
           lo pone el servidor (el navegador solo dice cual eligio). Las
           opciones valen 60 minutos: si vencen, o cambia el carrito o el
           codigo postal, se vuelven a consultar y se pide elegir otra vez.
+        * Pedidos de mas de 60 kg o muy voluminosos se reparten en varias
+          cajas y se cotiza el peso completo.
         * Si las paqueterias no responden (o Envia.com no esta configurado)
-          queda una sola opcion: "Envio estandar" de $199, gratis desde
-          $10,000.
+          queda una sola opcion: "Envio estandar" de $199 por caja, gratis
+          desde $10,000.
      La eleccion se ve en la revision, en la pagina de gracias y en el
      detalle del pedido, y en el panel se preselecciona al generar la guia.
    - Metodo de pago:
@@ -703,7 +706,11 @@ Seguridad de sesion  (Etapa 5, detalle en 4.16 y en SEGURIDAD.md)
         aparece "Ver recorrido": el estado del envio (Guia creada, En
         camino, En reparto, Entregado...), la fecha estimada de llegada y
         cada movimiento con fecha y lugar, del mas reciente al primero.
-        "Rastrear" abre la pagina de rastreo que dio la paqueteria.
+        En modo sandbox "Rastrear" abre este recorrido en Mis pedidos; en
+        produccion abre la pagina que dio la paqueteria.
+        El recorrido se revisa solo cada 30 minutos: cuando la paqueteria
+        reporta la entrega, el pedido pasa a "Entregado"; si hay un
+        problema o el paquete viene de regreso, llega aviso y correo.
       - "Ver detalle" abre productos, importes y forma de pago.
       - "Comprobante" / "Ficha de pago" abre el recibo del pedido.
       - En pedidos con pago pendiente: boton "Ya realice el pago".
@@ -1210,7 +1217,9 @@ NAVEGACION RAPIDA EN EL PANEL
                direccion de envio, porque el cliente la recibe en su cuenta
                y por correo para rastrear su paquete. Con Envia.com
                configurado, arriba aparece "Generar la guia con la
-               paqueteria" (ver abajo).
+               paqueteria" (ver abajo). Pasar directo a "Entregado" tambien
+               la pide. Si el cliente eligio paqueteria, la guia a mano
+               debe ser de esa (otra, solo un administrador).
         * Bloque GUIA DE ENVIO: paqueteria, numero y enlace de rastreo.
           En Procesando se puede capturar antes ("Capturar a mano") y en
           Enviado se corrige ("Corregir guia"); si el pedido ya va en
@@ -1218,33 +1227,29 @@ NAVEGACION RAPIDA EN EL PANEL
           nueva. Queda en los procesos internos y en la auditoria.
         * GENERAR LA GUIA CON LA PAQUETERIA (Envia.com; en Confirmado o
           Procesando, o en Enviado si salio sin guia):
-             1. Destino: se llena con el cliente y la direccion del pedido
-                (si es una direccion guardada, campo por campo). Al
-                escribir el codigo postal se llenan la ciudad y el estado
-                y la colonia ofrece las de ese CP. Telefono de 10 digitos.
-             2. Caja: peso y medidas (por defecto las del .env,
-                ENVIA_PAQUETE_*); el contenido y el valor declarado salen
-                del pedido.
-             3. "Cotizar": precio y tiempo de entrega de cada paqueteria
-                (ENVIA_PAQUETERIAS), de la mas barata a la mas cara; las
-                que no llegan a ese destino se listan aparte.
-             4. Elegir servicio -> "Generar guia": queda el numero de guia
-                en el pedido y el boton "Etiqueta (PDF)" para imprimirla y
-                pegarla en la caja.
-          SERVICIO QUE ELIGIO EL CLIENTE: si el pedido trae paqueteria
-          elegida (tienda o Nueva orden del ERP), la ventana lo muestra
-          ("El cliente eligio: ... Pago $..."), cotiza sola y lo deja
-          marcado. Elegir OTRO servicio solo lo puede hacer un
-          ADMINISTRADOR y pide un motivo (minimo 10 caracteres); queda en
-          los procesos internos con la diferencia de costo y en la
-          auditoria ("Guia con servicio distinto al del cliente"). A los
-          demas roles se les explica y no se les deja generar con otro.
+             SI EL CLIENTE ELIGIO PAQUETERIA (tienda o Nueva orden): no hay
+             nada que escoger. La ventana muestra el servicio, la direccion
+             que dio el cliente y las cajas, y "Generar guia" la crea. Si
+             falta un dato (p. ej. el telefono) solo se pide ese.
+             "Corregir la direccion o usar otro servicio..." aparece solo
+             al ADMINISTRADOR y pide un motivo (minimo 10 caracteres);
+             queda en los procesos internos con la diferencia de costo y en
+             la auditoria.
+             SI NO ELIGIO (envio estandar o pedidos viejos): se revisan
+             destino y caja, "Cotizar" muestra los precios y queda marcada
+             la mas barata.
+             Al generarla queda el numero en el pedido y el boton
+             "Etiqueta (PDF)" para imprimirla y pegarla en la caja.
           Con guia generada, el bloque muestra servicio y costo, la
           etiqueta, "Recorrido del paquete" (consulta a la paqueteria) y
           "Cancelar guia" (solo antes de que el pedido salga: Confirmado
           o Procesando). Una guia generada no se corrige a mano: se
           cancela y se genera o captura otra. Si se cancela el pedido, su
-          guia se cancela sola en la paqueteria.
+          guia se cancela sola en la paqueteria. Si la paqueteria no la
+          cancela, el pedido muestra "Guia sin cancelar": se reintenta cada
+          30 minutos (hasta 48 veces), el equipo recibe un aviso y hay
+          "Reintentar ahora"; un administrador puede usar "Ya la cancele en
+          Envia.com".
           El recorrido se pide a la paqueteria como mucho cada 10 minutos
           por guia (o al abrirlo). En modo sandbox las guias no se cobran
           ni se recogen, asi que su recorrido casi no avanza de "Guia creada".
@@ -1916,9 +1921,13 @@ NAVEGACION RAPIDA EN EL PANEL
                         cliente" con fecha del servidor) o esta danada
           Recibida   -> "Reembolsar" (PayPal: reembolso real parcial;
                         monedero: al momento; transferencia: pide el folio)
-                        o "Enviar cambio" (pide guia; descuenta del inventario
+                        o "Enviar cambio" (genera la guia con la paqueteria que
+                        eligio el cliente en su compra, a su direccion; si
+                        ese servicio no sale, con la aliada mas barata. O
+                        "Capturar la guia a mano". Descuenta del inventario
                         como "Reemplazo a cliente"; si no hay existencias,
-                        ofrecer el reembolso).
+                        ofrecer el reembolso). Queda la etiqueta y el
+                        recorrido; el cliente lo ve en Mis devoluciones.
       - Reembolsos mayores a $3,000 solo los autoriza un administrador.
       - Al reembolsar se retiran los puntos que dio esa parte de la compra.
       - Si el pedido esta facturado aparece la etiqueta "facturado": hay que
@@ -2534,9 +2543,9 @@ Endpoints utiles
 
 Reglas de negocio embebidas
    - Impuestos configurables (4.15b; por defecto IVA 16%) sobre el subtotal
-     ya con promociones. Envio: en la tienda, el de la paqueteria elegida
-     (desde $10,000 la mas barata es gratis); en el ERP y sin paqueterias,
-     $199, gratis desde $10,000 de subtotal.
+     ya con promociones. Envio: en la tienda y en el ERP, el de la
+     paqueteria elegida (desde $10,000 la mas barata es gratis). Sin
+     paqueterias: $199 por caja, gratis desde $10,000. Recoge en tienda: $0.
    - Promociones: la que mas descuenta por producto; porcentaje <= 90%.
    - Monedero: recarga de $50 a $20,000; el saldo nunca queda negativo.
    - Club: 100 puntos = $10; ganar = floor(subtotal/20 * multiplicador).

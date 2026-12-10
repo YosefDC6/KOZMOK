@@ -15,6 +15,7 @@ const CATEGORIAS = [
     { clave: 'devoluciones', label: 'Devoluciones',            desc: 'Solicitudes nuevas de devolución o cambio',      permisos: ['devoluciones'] },
     { clave: 'resenas',      label: 'Reseñas',                 desc: 'Reseñas de 3 estrellas o menos',                 permisos: ['evaluaciones'] },
     { clave: 'pedidos',      label: 'Pedidos nuevos',          desc: 'Compras hechas en la tienda en línea',           permisos: ['ordenes-erp'] },
+    { clave: 'envios',       label: 'Problemas de envío',      desc: 'Paquetes con incidencia o de regreso y guías por cancelar', permisos: ['pedidos', 'ordenes-erp', 'ordenes-compra'] },
     { clave: 'pagos',        label: 'Pagos por confirmar',     desc: 'Clientes que avisan que ya pagaron (SPEI o tienda)', permisos: ['pagos', 'pedidos'] },
     { clave: 'monedero',     label: 'Recargas por confirmar',  desc: 'Transferencias al monedero',                     permisos: ['monedero'] },
     { clave: 'inventario',   label: 'Stock crítico',           desc: 'Productos que llegan a su mínimo o se agotan',   permisos: ['inventario'] },

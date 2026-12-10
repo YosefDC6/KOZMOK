@@ -31,6 +31,8 @@
 <script src="/js/toast.js"></script>
 <script src="/admin/js/permisos.js"></script>
 <script src="/admin/js/admin-layout.js"></script>
+<script src="/js/paqueterias.js"></script>
+<script src="/admin/js/guia-envio.js"></script>
 <script>
 requireAuthAdmin();
 renderAdminSidebar('devoluciones');
@@ -146,7 +148,10 @@ function detalle(id) {
                 <div class="tk-kv"><span>Quiere</span><span>${d.resolucion === 'cambio' ? 'Cambio' : `Reembolso ${money2(d.monto)}${d.incluye_envio ? ' (con envío)' : ''}`}</span></div>
                 ${d.resolucion !== 'cambio' ? `<div class="tk-kv"><span>Vía</span><span>${escHTML(D.vias[d.reembolso_via] || '')}</span></div>` : ''}
                 ${d.nota_equipo && !malo ? `<div class="tk-kv"><span>Nota</span><span style="text-align:right">${escHTML(d.nota_equipo)}</span></div>` : ''}
-                ${d.reembolso_ref ? `<div class="tk-kv"><span>Referencia</span><span class="mono">${escHTML(d.reembolso_ref)}</span></div>` : ''}
+                ${d.guia ? `<div class="tk-kv"><span>Guía del cambio</span><span style="text-align:right">${escHTML(d.transportista || '')} · <span class="mono">${escHTML(d.guia)}</span></span></div>
+                    ${d.envio_cambio ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">${d.envio_cambio.etiqueta_url ? `<a class="btn btn-outline btn-sm" href="${escHTML(d.envio_cambio.etiqueta_url)}" target="_blank" rel="noopener">${icon('download', 14)} Etiqueta (PDF)</a>` : ''}
+                        <button class="btn btn-ghost btn-sm" onclick="recorridoCambio(${d.id})">${icon('pin', 14)} Recorrido</button></div><div id="dv-recorrido"></div>` : ''}` : ''}
+                ${d.reembolso_ref && !d.guia ? `<div class="tk-kv"><span>Referencia</span><span class="mono">${escHTML(d.reembolso_ref)}</span></div>` : ''}
                 ${d.revisado_nombre ? `<div class="tk-kv"><span>Revisó</span><span>${escHTML(d.revisado_nombre)}</span></div>` : ''}
                 ${d.cerrado_nombre ? `<div class="tk-kv"><span>Cerró</span><span>${escHTML(d.cerrado_nombre)}</span></div>` : ''}
             </div>
@@ -196,12 +201,81 @@ async function reembolsar(id) {
     try { const r = await api(`/admin/devoluciones/${id}/cerrar`, { method: 'POST', body }); toast(r.message, 'ok'); await cargar(); detalle(id); }
     catch (e) { toast(e.message, 'error'); }
 }
+// Enviar el cambio: la guía sale con la paquetería que eligió el cliente en su
+// compra y a la misma dirección; también se puede capturar a mano.
 async function cambiar(id) {
-    const guia = await pedirDato('Número de guía con el que sale el cambio (se descuenta del inventario):', { placeholder: 'Ej. 7781234567', okText: 'Registrar envío' });
-    if (guia === null) return;
-    if (guia.trim().length < 4) return toast('Escribe el número de guía', 'warn');
-    try { const r = await api(`/admin/devoluciones/${id}/cerrar`, { method: 'POST', body: { accion: 'cambiar', guia: guia.trim() } }); toast(r.message, 'ok'); await cargar(); detalle(id); }
-    catch (e) { toast(e.message, 'error'); }
+    const d = D.devoluciones.find((x) => x.id === id);
+    let info;
+    try { info = await api(`/admin/devoluciones/${id}/envia`); } catch (e) { return toast(e.message, 'error'); }
+    const suya = info.eleccion ? Paqueterias.buscar(info.eleccion.carrier) : null;
+    const fija = suya && yo().rol !== 'admin';
+    const ov = document.createElement('div');
+    ov.className = 'confirm-overlay';
+    ov.innerHTML = `
+        <div class="confirm-box" style="max-width:480px;text-align:left;max-height:calc(100vh - 40px);overflow:auto">
+            <p style="margin-bottom:4px;font-weight:600">${icon('truck', 16)} Enviar el cambio de ${escHTML(d.folio)}</p>
+            <p style="font-size:.8rem;color:var(--text-muted);margin:0 0 12px">${d.items.map((i) => `${i.cantidad} × ${escHTML(i.nombre)}`).join(', ')}. Se descuenta del inventario.</p>
+            ${info.activo ? `
+            <div data-auto>
+                <div class="pago-box" style="margin:0 0 12px;padding:12px"><strong>${info.eleccion ? escHTML(info.eleccion.nombre) : 'La paquetería más económica'}</strong>
+                    <span style="display:block;font-size:.78rem;color:var(--text-muted)">${info.eleccion ? 'La misma que eligió el cliente en su compra' : 'El cliente no eligió paquetería en su compra'}. Al cliente no se le cobra.</span></div>
+                ${GuiaEnvio.resumen(info)}
+            </div>` : ''}
+            <div data-mano ${info.activo ? 'hidden' : ''}>
+                <label class="sim-lbl">Paquetería</label>
+                <select class="pd-input" data-paq style="margin-bottom:10px" ${fija ? 'disabled' : ''}><option value="">Elige la paquetería…</option>
+                    ${Paqueterias.LISTA.map((x) => `<option value="${x.id}" ${suya && suya.id === x.id ? 'selected' : ''}>${x.nombre}</option>`).join('')}</select>
+                <input class="pd-input" data-otra placeholder="Nombre de la paquetería" maxlength="100" style="display:none;margin-bottom:10px" />
+                <label class="sim-lbl">Número de guía</label>
+                <input class="pd-input mono" data-guia maxlength="50" placeholder="Ej. 7781234567" />
+            </div>
+            <div data-err style="color:var(--danger);font-size:.8rem;min-height:1.2em;margin:6px 0 10px"></div>
+            <div class="confirm-actions"><button class="btn btn-outline btn-sm" data-x>Cancelar</button>
+                <button class="btn btn-primary btn-sm" data-ok>${info.activo ? 'Generar guía y enviar' : 'Registrar envío'}</button></div>
+            ${info.activo ? '<button type="button" class="btn btn-ghost btn-sm" data-cambiar-modo style="width:100%;margin-top:8px">Capturar la guía a mano</button>' : ''}
+        </div>`;
+    document.body.appendChild(ov);
+    requestAnimationFrame(() => ov.classList.add('open'));
+    const $ = (k) => ov.querySelector(`[data-${k}]`);
+    const quitar = () => { ov.classList.remove('open'); setTimeout(() => ov.remove(), 200); };
+    let auto = info.activo;
+    $('paq').addEventListener('change', () => { $('otra').style.display = $('paq').value === 'otra' ? 'block' : 'none'; });
+    if (info.activo) $('cambiar-modo').addEventListener('click', () => {
+        auto = !auto;
+        $('auto').hidden = !auto; $('mano').hidden = auto; $('err').textContent = '';
+        $('ok').textContent = auto ? 'Generar guía y enviar' : 'Registrar envío';
+        $('cambiar-modo').textContent = auto ? 'Capturar la guía a mano' : 'Generar la guía con la paquetería';
+    });
+    $('x').addEventListener('click', quitar);
+    $('ok').addEventListener('click', async () => {
+        const body = { accion: 'cambiar' };
+        if (auto) {
+            const f = GuiaEnvio.leer(ov, info);
+            if (f.error) { $('err').textContent = f.error; return; }
+            Object.assign(body, { generar: true, destino: f.destino });
+        } else {
+            Object.assign(body, { paqueteria: $('paq').value, transportista: $('paq').value === 'otra' ? $('otra').value.trim() : '', numero_guia: $('guia').value.replace(/[^A-Za-z0-9-]/g, '') });
+            if (!body.paqueteria || (body.paqueteria === 'otra' && body.transportista.length < 2)) { $('err').textContent = 'Elige la paquetería'; return; }
+            if (body.numero_guia.length < 6) { $('err').textContent = 'Escribe el número de guía completo (mínimo 6 caracteres)'; return; }
+        }
+        const b = $('ok'), txt = b.textContent;
+        b.disabled = true; b.textContent = auto ? 'Generando…' : 'Guardando…'; $('err').textContent = '';
+        try {
+            const r = await api(`/admin/devoluciones/${id}/cerrar`, { method: 'POST', body });
+            toast(r.message, 'ok'); quitar(); await cargar(); detalle(id);
+        } catch (e) { $('err').textContent = e.message; b.disabled = false; b.textContent = txt; }
+    });
+}
+async function recorridoCambio(id) {
+    const el = document.getElementById('dv-recorrido');
+    if (el.innerHTML) { el.innerHTML = ''; return; }
+    el.innerHTML = '<p class="dv-mut">Consultando a la paquetería…</p>';
+    try {
+        const r = await api(`/admin/devoluciones/${id}/rastreo?actualizar=1`);
+        el.innerHTML = `<p style="font-size:.84rem;margin:8px 0 4px"><strong>${escHTML(r.estado || 'Guía creada')}</strong></p>${(r.eventos || []).map((e) => `
+            <div class="tk-kv"><span>${escHTML(e.fecha || '')}</span><span style="text-align:right">${escHTML(e.evento)}${e.lugar ? ' · ' + escHTML(e.lugar) : ''}</span></div>`).join('')
+            || '<p class="dv-mut">Todavía no hay movimientos.</p>'}`;
+    } catch (e) { el.innerHTML = `<p class="dv-mut">${escHTML(e.message)}</p>`; }
 }
 cargar();
 </script>

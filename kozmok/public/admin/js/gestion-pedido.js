@@ -59,8 +59,10 @@
         await cargarPaqueterias();
         const conEnvia = puedeGenerar(d);
         const lista = (window.Paqueterias && Paqueterias.LISTA) || [{ id: 'otra', nombre: 'Otra paquetería' }];
-        const actual = window.Paqueterias ? Paqueterias.buscar(d.transportista) : null;
+        const deCliente = window.Paqueterias && d.envio_carrier ? Paqueterias.buscar(d.envio_carrier) : null;   // la que eligió al comprar
+        const actual = window.Paqueterias ? Paqueterias.buscar(d.transportista) || deCliente : null;
         const sel = actual ? actual.id : '';
+        const fija = deCliente && sel === deCliente.id && (Sesion.usuario() || {}).rol !== 'admin';
         return new Promise((resolve) => {
             const ov = document.createElement('div');
             ov.className = 'confirm-overlay';
@@ -68,12 +70,13 @@
                 <div class="confirm-box" style="max-width:420px;text-align:left">
                     <p style="margin-bottom:12px">${titulo}</p>
                     ${conEnvia ? `<button class="btn btn-primary btn-sm" data-gen style="width:100%;margin-bottom:6px">${ic('truck', 14)} Generar la guía con la paquetería</button>
-                        <p style="font-size:.76rem;color:var(--text-muted);margin:0 0 12px;text-align:center">Cotiza, elige servicio e imprime la etiqueta. O captúrala a mano:</p>` : ''}
+                        <p style="font-size:.76rem;color:var(--text-muted);margin:0 0 12px;text-align:center">${d.envio_carrier ? 'Con el servicio y la dirección que eligió el cliente.' : 'Cotiza, elige servicio e imprime la etiqueta.'} O captúrala a mano:</p>` : ''}
                     <label class="sim-lbl">Paquetería</label>
-                    <select class="pd-input" data-paq style="margin-bottom:10px">
+                    <select class="pd-input" data-paq style="margin-bottom:${deCliente ? 4 : 10}px" ${fija ? 'disabled' : ''}>
                         <option value="">Elige la paquetería…</option>
                         ${lista.map((p) => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${p.nombre}</option>`).join('')}
                     </select>
+                    ${deCliente ? `<p style="font-size:.76rem;color:var(--text-muted);margin:0 0 10px">Es la que eligió el cliente${fija ? '; solo un administrador puede registrar otra' : ''}.</p>` : ''}
                     <input class="pd-input" data-otra placeholder="Nombre de la paquetería" style="margin-bottom:10px;display:${sel === 'otra' ? 'block' : 'none'}" value="${sel === 'otra' ? esc(d.transportista || '') : ''}" maxlength="100" />
                     <label class="sim-lbl">Número de guía</label>
                     <input class="pd-input mono" data-guia placeholder="Ej. 8821340012" maxlength="50" value="${esc(d.numero_guia || '')}" />
@@ -118,7 +121,7 @@
     // botón para agregarla o corregirla mientras el pedido no se entrega.
     // Si la generó la paquetería: servicio, costo, etiqueta y recorrido.
     function bloqueGuia(d, editable) {
-        if (d.estado === 'cancelado') return '';
+        if (d.estado === 'cancelado') return bloquePorCancelar(d, editable);
         const puedeEditar = editable && ['procesando', 'enviado'].includes(d.estado);
         const gen = editable && puedeGenerar(d);
         const env = d.envia && d.envia.envio;
@@ -149,6 +152,29 @@
             </div>
             <div id="mgp-recorrido"></div>
         </div>`;
+    }
+
+    // Guía que la paquetería no canceló: se reintenta sola; aquí se fuerza o,
+    // si ya se canceló directo en Envia.com, la cierra un administrador.
+    function bloquePorCancelar(d, editable) {
+        const g = d.envia && d.envia.por_cancelar;
+        if (!g) return '';
+        return `<div class="pago-box" style="margin-top:0;border-color:var(--danger)">
+            <h4>${ic('alert', 15)} Guía sin cancelar</h4>
+            <div class="pb-sub">${esc(g.paqueteria)} no canceló la guía <span class="mono">${esc(g.guia)}</span> y se podría cobrar. ${g.intentos < 48 ? 'Se vuelve a intentar sola cada 30 minutos.' : 'Ya se intentó muchas veces: cancélala en Envia.com.'}
+                ${g.error ? `<span style="display:block;margin-top:4px;font-size:.76rem">Motivo: ${esc(g.error)}</span>` : ''}</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button class="btn btn-primary btn-sm" onclick="GestionPedido.cancelarPendiente()">Reintentar ahora</button>
+                ${(Sesion.usuario() || {}).rol === 'admin' ? `<button class="btn btn-outline btn-sm" onclick="GestionPedido.cancelarPendiente(true)">Ya la cancelé en Envia.com</button>` : ''}
+            </div>
+        </div>`;
+    }
+    async function cancelarPendiente(ya = false) {
+        if (ya && !(await confirmar('¿Confirmas que la guía ya aparece cancelada en Envia.com? Kozmok dejará de intentarlo.', { okText: 'Sí, ya está cancelada' }))) return;
+        try {
+            const r = await api(`/admin/pedidos/${actual.id}/envia/cancelar`, { method: 'POST', body: { pendiente: true, ya_cancelada: ya || undefined } });
+            refrescar(r.message);
+        } catch (e) { toast(e.message, 'error'); abrir(actual.id); }
     }
 
     // ¿Se puede generar la guía con la paquetería? (servidor configurado,
@@ -342,10 +368,11 @@
         const body = { estado: destino };
         // Al enviarlo se captura la guía (obligatoria si va a una dirección):
         // el cliente la recibe en su cuenta y por correo para rastrearlo.
-        if (destino === 'enviado' && !d.numero_guia) {
+        // Saltar directo a "entregado" también la pide.
+        if ((destino === 'enviado' || (destino === 'entregado' && d.estado !== 'enviado' && d.direccion_envio)) && !d.numero_guia) {
             const datos = await pedirGuia({
                 titulo: d.direccion_envio ? `¿Con qué paquetería y guía sale ${d.numero_orden}?` : `Guía de ${d.numero_orden} (opcional: el pedido no tiene dirección de envío)`,
-                okText: 'Marcar enviado', requerida: !!d.direccion_envio, d,
+                okText: `Marcar ${destino}`, requerida: !!d.direccion_envio, d,
             });
             if (!datos) return;
             if (!datos.generada) Object.assign(body, datos);
@@ -400,15 +427,81 @@
     }
 
     // ---------- Guía con la paquetería (Envia.com) ----------
-    // Ventana: destino (con autollenado por código postal), caja, cotización
-    // con varias paqueterías y generación de la guía con su etiqueta PDF.
-    // Devuelve true si se generó.
+    // Con paquetería elegida en la compra no hay nada que escoger: la guía sale
+    // con ese servicio, la dirección que dio el cliente y las cajas que calcula
+    // el servidor. Solo se pide lo que falte. "Corregir…" (administrador, con
+    // motivo) abre la ventana completa.
     async function generarGuia(d) {
         let info = d.envia;
         try { info = await api(`/admin/pedidos/${d.id}/envia`); } catch (e) { if (!info) { toast(e.message, 'error'); return false; } }
         if (!info.activo) { toast(`Las guías automáticas no están configuradas (falta en el .env: ${info.faltantes.join(', ')})`, 'warn'); return false; }
+        if (!info.eleccion) return cotizarGuia(d, info);
+        const r = await guiaDelCliente(d, info);
+        return r === 'corregir' ? cotizarGuia(d, info) : r;
+    }
+
+    function guiaDelCliente(d, info) {
+        const el = info.eleccion;
+        const esAdmin = (Sesion.usuario() || {}).rol === 'admin';
+        return new Promise((resolve) => {
+            const ov = document.createElement('div');
+            ov.className = 'confirm-overlay';
+            ov.innerHTML = `
+                <div class="confirm-box" style="max-width:480px;text-align:left;max-height:calc(100vh - 40px);overflow:auto">
+                    <p style="margin-bottom:12px;font-weight:600">${ic('truck', 16)} Guía de envío de ${esc(d.numero_orden)}</p>
+                    <div class="pago-box" style="margin:0 0 12px;padding:12px">
+                        <strong>${esc(el.nombre || el.carrier)}</strong>
+                        <span style="display:block;font-size:.78rem;color:var(--text-muted)">La eligió el cliente${el.entrega ? ` · ${esc(el.entrega)}` : ''} · pagó ${formatoMoneda(el.cobrado)} de envío</span>
+                    </div>
+                    ${GuiaEnvio.resumen(info)}
+                    <div data-err style="color:var(--danger);font-size:.8rem;min-height:1.2em;margin:6px 0 10px"></div>
+                    <div class="confirm-actions">
+                        <button class="btn btn-outline btn-sm" data-x>Cancelar</button>
+                        <button class="btn btn-primary btn-sm" data-ok>Generar guía</button>
+                    </div>
+                    ${esAdmin ? `<button type="button" class="btn btn-ghost btn-sm" data-corregir style="width:100%;margin-top:8px">Corregir la dirección o usar otro servicio…</button>` : ''}
+                </div>`;
+            document.body.appendChild(ov);
+            requestAnimationFrame(() => ov.classList.add('open'));
+            const $ = (k) => ov.querySelector(`[data-${k}]`);
+            const cerrarV = (val) => { ov.classList.remove('open'); setTimeout(() => ov.remove(), 200); resolve(val); };
+            $('x').addEventListener('click', () => cerrarV(false));
+            ov.onclick = (e) => { if (e.target === ov) cerrarV(false); };
+            if (esAdmin) $('corregir').addEventListener('click', () => cerrarV('corregir'));
+            $('ok').addEventListener('click', async () => {
+                const f = GuiaEnvio.leer(ov, info);
+                if (f.error) { $('err').textContent = f.error; return; }
+                const b = $('ok');
+                b.disabled = true; b.textContent = 'Generando…'; $('err').textContent = '';
+                try {
+                    const r = await api(`/admin/pedidos/${d.id}/envia/generar`, { method: 'POST', body: { destino: f.destino } });
+                    guiaLista(ov, r, cerrarV);
+                } catch (e) { $('err').textContent = e.message; b.disabled = false; b.textContent = 'Generar guía'; }
+            });
+        });
+    }
+    function guiaLista(ov, r, cerrarV) {
+        toast(r.message, 'ok');
+        ov.querySelector('.confirm-box').innerHTML = `
+            <p style="margin-bottom:6px;font-weight:600">${ic('check', 16)} Guía lista</p>
+            <p style="margin-bottom:14px">${esc(r.transportista)} · <span class="mono">${esc(r.numero_guia)}</span>${r.costo != null ? ` · ${formatoMoneda(r.costo)}` : ''}</p>
+            <p style="font-size:.8rem;color:var(--text-muted);margin-bottom:14px">${r.cajas > 1 ? `Son ${r.cajas} cajas: pega en cada una su etiqueta.` : 'Imprime la etiqueta y pégala en la caja.'} El cliente recibe la guía cuando el pedido se marca como enviado.</p>
+            <div class="confirm-actions">
+                ${r.etiqueta_url ? `<a class="btn btn-outline btn-sm" href="${esc(r.etiqueta_url)}" target="_blank" rel="noopener">${ic('download', 14)} Etiqueta (PDF)</a>` : ''}
+                <button class="btn btn-primary btn-sm" data-listo>Listo</button>
+            </div>`;
+        ov.querySelector('[data-listo]').addEventListener('click', () => cerrarV(true));
+        ov.onclick = (e) => { if (e.target === ov) cerrarV(true); };
+    }
+
+    // Ventana: destino (con autollenado por código postal), caja, cotización
+    // con varias paqueterías y generación de la guía con su etiqueta PDF.
+    // Devuelve true si se generó.
+    async function cotizarGuia(d, info) {
         const t = info.destino || {};
-        const k = info.paquete_pedido || info.paquete || {};
+        const cajas = info.cajas || [];
+        const k = cajas[0] || info.paquete || {};
+        const varias = cajas.length > 1;
         const el = info.eleccion;
         const campo = (id, etq, val, extra = '') => `<div><label class="sim-lbl">${etq}</label><input class="pd-input" data-f="${id}" value="${esc(val == null ? '' : val)}" ${extra} /></div>`;
         return new Promise((resolve) => {
@@ -436,18 +529,19 @@
                         <div style="grid-column:1/-1">${campo('referencias', 'Referencias (interior, entre calles…)', t.referencias, 'maxlength="120"').replace(/^<div>|<\/div>$/g, '')}</div>
                     </div>
                     <datalist id="gg-colonias"></datalist>
-                    <label class="sim-lbl" style="font-weight:600;color:var(--text)">Caja</label>
-                    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px 10px;margin-bottom:4px">
+                    <label class="sim-lbl" style="font-weight:600;color:var(--text)">${varias ? `${cajas.length} cajas` : 'Caja'}</label>
+                    ${varias ? `<p style="font-size:.8rem;margin:0 0 4px">${cajas.map(GuiaEnvio.caja).join('<br>')}</p>` : ''}
+                    <div style="display:${varias ? 'none' : 'grid'};grid-template-columns:repeat(4,1fr);gap:8px 10px;margin-bottom:4px">
                         ${campo('peso', 'Peso (kg)', k.peso, 'type="number" min="0.1" step="0.1"')}
                         ${campo('largo', 'Largo (cm)', k.largo, 'type="number" min="1"')}
                         ${campo('ancho', 'Ancho (cm)', k.ancho, 'type="number" min="1"')}
                         ${campo('alto', 'Alto (cm)', k.alto, 'type="number" min="1"')}
                     </div>
-                    <p style="font-size:.76rem;color:var(--text-muted);margin:0 0 12px">Contenido: ${esc(info.contenido)} · valor declarado ${formatoMoneda(info.valor)}${info.paquete_pedido ? ' · peso y caja calculados con los productos' : ''}</p>
+                    <p style="font-size:.76rem;color:var(--text-muted);margin:0 0 12px">Contenido: ${esc(info.contenido)} · valor declarado ${formatoMoneda(info.valor)} · peso y cajas calculados con los productos</p>
                     <button class="btn btn-outline btn-sm" data-cotizar style="width:100%">${ic('search', 14)} Cotizar con ${esc((info.paqueterias || []).map((p) => p.nombre).join(', '))}</button>
                     <div data-opciones style="margin-top:10px"></div>
                     <div data-motivo hidden style="margin-top:10px">
-                        <label class="sim-lbl">Motivo para usar otro servicio (queda en la bitácora y la auditoría)</label>
+                        <label class="sim-lbl">Motivo del cambio (queda en la bitácora y la auditoría)</label>
                         <textarea class="pd-input" data-f-motivo rows="2" maxlength="300" placeholder="Ej. el servicio que eligió ya no llega a ese código postal"></textarea>
                     </div>
                     <div data-err style="color:var(--danger);font-size:.8rem;min-height:1.2em;margin:6px 0 10px"></div>
@@ -469,13 +563,13 @@
             function revisarCambio() {
                 const sel = ov.querySelector('input[name="gg-op"]:checked');
                 const cambia = !!(el && sel && Number(sel.value) !== elegida);
-                $('motivo').hidden = !(cambia && esAdmin);
+                $('motivo').hidden = !(el && sel && esAdmin);   // corregir lo que eligió el cliente siempre lleva motivo
                 if (cambia && !esAdmin) { err(`El cliente eligió y pagó ${el.nombre || 'otro servicio'}. Solo un administrador puede generar la guía con uno distinto.`); $('ok').disabled = true; return; }
                 err(''); $('ok').disabled = !sel;
             }
             const datos = () => ({
                 destino: Object.fromEntries(['nombre', 'telefono', 'calle', 'numero', 'cp', 'colonia', 'ciudad', 'estado', 'referencias'].map((n) => [n, f(n).value.trim()])),
-                paquete: Object.fromEntries(['peso', 'largo', 'ancho', 'alto'].map((n) => [n, Number(f(n).value)])),
+                paquete: varias ? undefined : Object.fromEntries(['peso', 'largo', 'ancho', 'alto'].map((n) => [n, Number(f(n).value)])),
             });
             // Si cambia el destino o la caja, la cotización anterior ya no vale.
             const invalidar = () => { if (opciones.length) { opciones = []; $('opciones').innerHTML = ''; $('ok').disabled = true; $('motivo').hidden = true; } };
@@ -512,7 +606,7 @@
                     // detrás de "Usar otro servicio" (solo administrador, con motivo).
                     const fila = (o, i) => `
                             <label style="display:flex;gap:10px;align-items:center;padding:8px 10px;border:1px solid ${i === elegida ? 'var(--accent-light)' : 'var(--line)'};border-radius:8px;cursor:pointer">
-                                <input type="radio" name="gg-op" value="${i}" ${i === elegida ? 'checked' : ''} />
+                                <input type="radio" name="gg-op" value="${i}" ${i === elegida || (!el && i === 0) ? 'checked' : ''} />
                                 <span style="flex:1"><strong>${esc(o.paqueteria)}</strong> · ${esc(o.descripcion)}${i === elegida ? ' <em style="font-size:.74rem;color:var(--accent-light)">(la eligió el cliente)</em>' : ''}
                                     ${o.entrega ? `<span style="display:block;font-size:.76rem;color:var(--text-muted)">${esc(o.entrega)}</span>` : ''}</span>
                                 <span class="mono" title="Lo que cobra la paquetería a Kozmok por la guía">${formatoMoneda(o.precio)}</span>
@@ -549,17 +643,7 @@
                 try {
                     const r = await api(`/admin/pedidos/${d.id}/envia/generar`, { method: 'POST',
                         body: { ...datos(), carrier: o.carrier, servicio: o.servicio, servicio_nombre: o.descripcion, motivo_cambio: motivo || undefined } });
-                    toast(r.message, 'ok');
-                    ov.querySelector('.confirm-box').innerHTML = `
-                        <p style="margin-bottom:6px;font-weight:600">${ic('check', 16)} Guía lista</p>
-                        <p style="margin-bottom:14px">${esc(r.transportista)} · <span class="mono">${esc(r.numero_guia)}</span>${r.costo != null ? ` · ${formatoMoneda(r.costo)}` : ''}</p>
-                        <p style="font-size:.8rem;color:var(--text-muted);margin-bottom:14px">Imprime la etiqueta y pégala en la caja. El cliente recibe la guía cuando el pedido se marca como enviado.</p>
-                        <div class="confirm-actions">
-                            ${r.etiqueta_url ? `<a class="btn btn-outline btn-sm" href="${esc(r.etiqueta_url)}" target="_blank" rel="noopener">${ic('download', 14)} Etiqueta (PDF)</a>` : ''}
-                            <button class="btn btn-primary btn-sm" data-listo>Listo</button>
-                        </div>`;
-                    ov.querySelector('[data-listo]').addEventListener('click', () => cerrarV(true));
-                    ov.onclick = (e) => { if (e.target === ov) cerrarV(true); };
+                    guiaLista(ov, r, cerrarV);
                 } catch (e) {
                     err(e.message);
                     b.disabled = false; b.textContent = 'Generar guía';
@@ -605,5 +689,5 @@
     }
 
     window.GestionPedido = { abrir, cerrar, mover, cancelar, guia, registrarPago: () => registrarPago(false), historial,
-        generar: async () => { if (await generarGuia(actual)) refrescar(); }, cancelarGuia, recorrido };
+        generar: async () => { if (await generarGuia(actual)) refrescar(); }, cancelarGuia, cancelarPendiente, recorrido };
 })();

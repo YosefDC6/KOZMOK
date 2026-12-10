@@ -26,6 +26,7 @@
 <script src="/js/layout.js"></script>
 <script src="/js/chatbot.js"></script>
 <script src="/js/cuenta.js"></script>
+<script src="/js/paqueterias.js"></script>
 <script>
 let CID = null, DATA = null;
 const PASOS = ['solicitada', 'aprobada', 'recibida', 'cerrada'];
@@ -36,6 +37,9 @@ montarCuenta('devoluciones', async (panel, P) => {
     CID = P.id;
     DATA = await api(`/clientes/${CID}/devoluciones`);
     pintar(panel);
+    // Desde un aviso (devoluciones.html?dev=5): lleva a esa devolución.
+    const dev = document.getElementById(`dev-${Number(new URLSearchParams(location.search).get('dev'))}`);
+    if (dev) { const h = dev.closest('details'); if (h) h.open = true; dev.scrollIntoView({ block: 'center' }); }
 });
 
 function paso(d) {
@@ -70,7 +74,7 @@ function tarjeta(d) {
     const fechas = [d.fecha, d.fecha_revision, d.fecha_recibida, d.fecha_cierre];
     const via = { paypal: 'a tu PayPal o tarjeta', monedero: 'a tu monedero', transferencia: 'por transferencia' }[d.reembolso_via] || '';
     return `
-    <div class="gar-card dv-card">
+    <div class="gar-card dv-card" id="dev-${d.id}">
         <div class="gar-top">
             <div><div class="gar-prod mono">${escHTML(d.folio)}</div>
                 <div class="gar-sub">Pedido <a class="mono" href="/pedidos.html#p${d.pedido_id}">${escHTML(d.numero_orden)}</a> · ${escHTML(DATA.motivos[d.motivo] || d.motivo)}</div></div>
@@ -86,11 +90,37 @@ function tarjeta(d) {
             <div><span>Qué pediste</span><strong>${d.resolucion === 'cambio' ? 'Cambio por el mismo producto' : `Reembolso ${formatoMoneda(d.monto)}`}</strong></div>
             ${d.resolucion !== 'cambio' ? `<div><span>Cómo se reembolsa</span><strong>${via}</strong></div>` : ''}
             <div><span>Solicitada</span><strong>${formatoFecha(d.fecha)}</strong></div>
-            ${d.reembolso_ref ? `<div><span>Referencia</span><strong class="mono">${escHTML(d.reembolso_ref)}</strong></div>` : ''}
+            ${d.reembolso_ref && !d.guia ? `<div><span>Referencia</span><strong class="mono">${escHTML(d.reembolso_ref)}</strong></div>` : ''}
         </div>
+        ${guiaCambio(d)}
         ${d.nota_equipo && !malo ? `<p style="margin:10px 0 0;font-size:.85rem"><strong>Nota del equipo:</strong> ${escHTML(d.nota_equipo)}</p>` : ''}
         ${['solicitada', 'aprobada'].includes(d.estado) ? `<div class="gar-acts"><button class="btn btn-ghost btn-sm" onclick="cancelar(${d.id})">Cancelar solicitud</button></div>` : ''}
     </div>`;
+}
+// Guía del producto de cambio: paquetería, número y por dónde va.
+function guiaCambio(d) {
+    if (!d.guia) return '';
+    const r = Paqueterias.rastreo(d.transportista, d.guia, d.envio_cambio && d.envio_cambio.rastreo_url);
+    return `<div class="guia-envio"><span class="ge-ic">${icon('truck', 18)}</span>
+        <div class="ge-datos"><div class="ge-paq">Tu cambio va con ${escHTML(r.nombre)}</div><div class="ge-num">Guía <span class="mono">${escHTML(r.guia)}</span></div></div>
+        ${d.envio_cambio ? `<button class="btn btn-primary btn-sm" onclick="verRecorrido(${d.id}, this)">Ver recorrido</button>`
+            : r.url ? `<a class="btn btn-primary btn-sm" href="${escHTML(r.url)}" target="_blank" rel="noopener">${r.directo ? 'Rastrear' : 'Ir a rastreo'}</a>` : ''}
+        <div class="ge-recorrido" id="recorrido-${d.id}" hidden></div></div>`;
+}
+async function verRecorrido(id, btn) {
+    const el = document.getElementById(`recorrido-${id}`);
+    el.hidden = !el.hidden;
+    btn.textContent = el.hidden ? 'Ver recorrido' : 'Ocultar recorrido';
+    if (el.hidden) return;
+    el.innerHTML = '<p class="ge-ayuda">Consultando a la paquetería…</p>';
+    try {
+        const r = await api(`/devoluciones/${id}/rastreo?actualizar=1`);
+        const ev = r.eventos || [];
+        el.innerHTML = `<div class="ge-estado"><strong>${escHTML(r.estado || 'Guía creada')}</strong></div>
+            ${ev.length ? `<ol class="ge-eventos">${ev.map((e, i) => `<li class="${i === 0 ? 'actual' : ''}"><span class="ge-ev">${escHTML(e.evento)}</span>
+                <span class="ge-ev-meta">${e.fecha ? formatoFechaHora(String(e.fecha).replace(' ', 'T')) : ''}${e.lugar ? ' · ' + escHTML(e.lugar) : ''}</span></li>`).join('')}</ol>`
+              : '<p class="ge-ayuda">Todavía no hay movimientos: el primero aparece cuando la paquetería recoge tu paquete.</p>'}`;
+    } catch (e) { el.innerHTML = `<p class="ge-ayuda">${escHTML(e.message)}</p>`; }
 }
 async function cancelar(id) {
     if (!(await confirmar('¿Cancelar esta solicitud de devolución?', { okText: 'Cancelar solicitud' }))) return;

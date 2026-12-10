@@ -1690,21 +1690,37 @@ function empaqueTipico(categoria, tipoComponente) {
             : [0.6, 20, 15, 8]);
     return { peso, largo, ancho, alto };
 }
-// Una caja para todo el pedido: suma de pesos; de base, el largo y ancho
-// mayores; de alto, lo necesario para el volumen (+15 % de relleno).
-function paqueteDeProductos(prods) {
-    let peso = 0, vol = 0, L = 0, W = 0, Hmax = 0;
+// Cajas del pedido. Mientras todo quepa va en una sola (suma de pesos; de
+// base, el largo y ancho mayores; de alto, lo necesario para el volumen +15 %
+// de relleno). Si pesa más de CAJA_MAX_KG o queda más alta que CAJA_MAX_CM se
+// reparte en varias, así la paquetería cobra el peso completo.
+const CAJA_MAX_KG = 60;
+const CAJA_MAX_CM = 120;
+function medidasCaja(c) {
+    return { peso: Math.round(c.peso * 100) / 100, largo: Math.ceil(c.L), ancho: Math.ceil(c.W),
+        alto: Math.max(Math.ceil(c.H), Math.ceil((c.vol * (c.piezas > 1 ? 1.15 : 1)) / (c.L * c.W))), piezas: c.piezas };
+}
+function cajasDeProductos(prods) {
+    const piezas = [];
     for (const p of prods) {
         const t = empaqueTipico(p.categoria, p.tipo_componente);
-        const n = Math.max(1, Number(p.cantidad) || 1);
-        const kg = Number(p.peso_kg) || t.peso;
-        const dims = [Number(p.largo_cm) || t.largo, Number(p.ancho_cm) || t.ancho, Number(p.alto_cm) || t.alto].sort((a, b) => b - a);
-        peso += kg * n;
-        vol += dims[0] * dims[1] * dims[2] * n;
-        L = Math.max(L, dims[0]); W = Math.max(W, dims[1]); Hmax = Math.max(Hmax, dims[2]);
+        const n = Math.max(1, Math.floor(Number(p.cantidad)) || 1);
+        const peso = Number(p.peso_kg) || t.peso;
+        const [L, W, H] = [Number(p.largo_cm) || t.largo, Number(p.ancho_cm) || t.ancho, Number(p.alto_cm) || t.alto].sort((a, b) => b - a);
+        for (let i = 0; i < n; i++) piezas.push({ peso, L, W, H, vol: L * W * H, piezas: 1 });
     }
-    const alto = Math.max(Hmax, Math.ceil((vol * 1.15) / (L * W)));
-    return { peso: Math.min(70, Math.round(peso * 100) / 100), largo: Math.min(200, Math.ceil(L)), ancho: Math.min(200, Math.ceil(W)), alto: Math.min(200, alto) };
+    piezas.sort((a, b) => b.peso - a.peso || b.vol - a.vol);
+    const cajas = [];
+    for (const x of piezas) {
+        let puesta = false;
+        for (const c of cajas) {
+            const junta = { peso: c.peso + x.peso, vol: c.vol + x.vol, L: Math.max(c.L, x.L), W: Math.max(c.W, x.W), H: Math.max(c.H, x.H), piezas: c.piezas + 1 };
+            if (junta.peso > CAJA_MAX_KG || medidasCaja(junta).alto > Math.max(CAJA_MAX_CM, junta.H)) continue;
+            Object.assign(c, junta); puesta = true; break;
+        }
+        if (!puesta) cajas.push({ ...x });
+    }
+    return cajas.map(medidasCaja);
 }
 
 const ENVIO_OPCIONES_MIN = 60;               // minutos que vale una cotización
@@ -1717,8 +1733,9 @@ setInterval(() => {
 }, 10 * 60000).unref();
 // Lo que se compra, sin importar el orden (si cambia el carrito, cambia la caja).
 const firmaEnvio = (items) => items.map((i) => `${Number(i.producto_id)}x${Math.floor(Number(i.cantidad) || 0)}`).sort().join(',');
-const opcionEstandar = () => ({ id: 'estandar', carrier: null, servicio: null, paqueteria: 'Envío estándar', descripcion: 'Paquetería asignada por Kozmok',
-    entrega: '2 a 5 días hábiles', sucursal: false, precio: ENVIO_COSTO });
+// Sin paqueterías: $199 por caja (casi todos los pedidos van en una).
+const opcionEstandar = (cajas = 1) => ({ id: 'estandar', carrier: null, servicio: null, paqueteria: 'Envío estándar', descripcion: 'Paquetería asignada por Kozmok',
+    entrega: '2 a 5 días hábiles', sucursal: false, precio: ENVIO_COSTO * Math.max(1, cajas) });
 // Envío que paga el cliente con la opción elegida y la base de la compra.
 const envioDeOpcion = (op, minimo, base) => redondear(base >= ENVIO_GRATIS_DESDE ? Math.max(0, op.precio - minimo) : op.precio);
 // Destino para la guía: CP, ciudad y estado de la cotización (no cambian el
@@ -1954,7 +1971,8 @@ app.post('/api/checkout/cotizar', asyncRoute(async (req, res) => {
 // Paso "Envío" del carrito: estados (para la dirección), si se cotiza con
 // las paqueterías y desde cuánto es gratis.
 app.get('/api/checkout/envios/config', asyncRoute(async (req, res) => {
-    res.json({ paqueterias: envia.configurado(), estados: envia.ESTADOS, gratis_desde: ENVIO_GRATIS_DESDE, estandar: ENVIO_COSTO });
+    res.json({ paqueterias: envia.configurado(), estados: envia.ESTADOS, gratis_desde: ENVIO_GRATIS_DESDE, estandar: ENVIO_COSTO,
+        nombres: envia.configurado() ? envia.CFG.paqueterias.map(nombrePaqueteria) : [] });
 }));
 
 // Ciudad, estado y colonias de un código postal (dirección nueva del carrito).
@@ -1987,11 +2005,11 @@ async function cotizarOpcionesEnvio({ dueno, items, destino: d = {} }) {
     const base = cotizarLineas(lineas, promos, imps).base_impuestos;
 
     let opciones = [], aviso = null;
+    const cajas = cajasDeProductos(lineas.map((l) => l.empaque));
     if (envia.configurado()) {
         if (!estado || destino.ciudad.length < 2) throw falla('Falta la ciudad o el estado de la dirección');
-        const paquete = paqueteDeProductos(lineas.map((l) => l.empaque));
         try {
-            const r = await envia.cotizar({ destino: { cp, ciudad: destino.ciudad, estado, colonia: destino.colonia }, paquete,
+            const r = await envia.cotizar({ destino: { cp, ciudad: destino.ciudad, estado, colonia: destino.colonia }, paquete: cajas,
                 contenido: lineas[0].nombre, valor: base, soloCotizar: true });
             const vistos = new Set();   // una sola opción por servicio
             opciones = r.opciones.filter((o) => {
@@ -2005,12 +2023,12 @@ async function cotizarOpcionesEnvio({ dueno, items, destino: d = {} }) {
         }
         if (!opciones.length) aviso = 'Por ahora no pudimos consultar a las paqueterías; puedes enviarlo con nuestro envío estándar.';
     }
-    if (!opciones.length) opciones = [opcionEstandar()];
+    if (!opciones.length) opciones = [opcionEstandar(cajas.length)];
     const minimo = Math.min(...opciones.map((o) => o.precio));
     const clave = crypto.randomBytes(12).toString('hex');
     cotizacionesEnvio.set(clave, { cliente_id: dueno, firma: firmaEnvio(lineas), cp, destino, opciones, minimo, creado: Date.now() });
     return {
-        clave, aviso, gratis: base >= ENVIO_GRATIS_DESDE, gratis_desde: ENVIO_GRATIS_DESDE,
+        clave, aviso, cajas: cajas.length, gratis: base >= ENVIO_GRATIS_DESDE, gratis_desde: ENVIO_GRATIS_DESDE,
         opciones: opciones.map((o) => ({ id: o.id, paqueteria: o.paqueteria, descripcion: o.descripcion, entrega: o.entrega, sucursal: o.sucursal,
             precio: o.precio, precio_cliente: envioDeOpcion(o, minimo, base), mas_barata: o.precio === minimo })),
     };
@@ -2944,6 +2962,15 @@ async function enviarAvisos() {
 // Revisa en unos segundos (tras crear una promoción, un pedido, etc.)
 const avisarPronto = () => setTimeout(() => enviarAvisos().catch(() => {}), 3000);
 
+let revisandoEnvios = false;
+async function revisarEnvios() {
+    if (revisandoEnvios) return;
+    revisandoEnvios = true;
+    try {
+        await reintentarCancelaciones().catch((e) => console.error('Cancelar guías:', e.message));
+        await rastrearEnvios().catch((e) => console.error('Rastreo de envíos:', e.message));
+    } finally { revisandoEnvios = false; }
+}
 async function tareasPeriodicas() {
     await pool.query("DELETE FROM qr_login WHERE creado < CURRENT_TIMESTAMP - INTERVAL '1 day'").catch(() => null);
     await pool.query("DELETE FROM notificaciones_cliente WHERE fecha < CURRENT_TIMESTAMP - INTERVAL '90 days'").catch(() => null);
@@ -2954,6 +2981,7 @@ async function tareasPeriodicas() {
     await procesarReabastoAutomatico().catch((e) => console.error('Reabasto:', e.message));
     await conciliarPayPalPendientes().catch((e) => console.error('PayPal en revisión:', e.message));
     await cancelarPagosVencidos().catch((e) => console.error('Pagos vencidos:', e.message));
+    revisarEnvios();   // sin esperar: si la paquetería tarda, no detiene lo demás
     await enviarAvisos();
     await notif.revisar().catch((e) => console.error('Notificaciones del panel:', e.message));
     await cupones.revisarBienvenidas().catch((e) => console.error('Cupones de bienvenida:', e.message));
@@ -3571,6 +3599,51 @@ app.get('/api/facturas/:id/:formato(pdf|xml)', asyncRoute(async (req, res) => {
 //   El monto lo calcula el servidor con lo que realmente se pagó por cada pieza
 //   (promociones, garantía, IVA y puntos repartidos) y no cambia después.
 // =========================================================
+// El producto de cambio sale con la misma paquetería que eligió el cliente en
+// su compra (o la aliada más barata si no eligió) y a la misma dirección.
+async function datosGuiaCambio(d) {
+    const p = (await pool.query('SELECT * FROM pedidos WHERE id = $1', [d.pedido_id])).rows[0];
+    const items = (await pool.query(`SELECT di.cantidad, di.monto, p.nombre, p.stock, p.peso_kg, p.largo_cm, p.ancho_cm, p.alto_cm, p.tipo_componente, c.nombre AS categoria
+                                     FROM devolucion_items di JOIN productos p ON p.id = di.producto_id LEFT JOIN categorias c ON c.id = p.categoria_id WHERE di.devolucion_id = $1`, [d.id])).rows;
+    const destino = p.direccion_envio ? await destinoSugerido(p) : null;
+    return { p, items, destino, cajas: cajasDeProductos(items), contenido: (items[0] ? items[0].nombre : 'Equipo de cómputo').slice(0, 60),
+        valor: redondear(items.reduce((a, i) => a + Number(i.monto || 0), 0)) };
+}
+async function generarGuiaCambio(d, extra) {
+    exigirEnvia();
+    const x = await datosGuiaCambio(d);
+    if (!x.destino) throw new Error('El pedido no tiene dirección de envío: captura la guía a mano');
+    const falta = x.items.find((i) => i.stock < i.cantidad);
+    if (falta) throw new Error(`No hay existencias de "${falta.nombre}" para el cambio; ofrécele el reembolso`);
+    const destino = completarDestino(x.destino, extra);
+    const base = { destino, paquete: x.cajas, contenido: x.contenido, valor: x.valor, referencia: d.folio };
+    let g = null, nombre = null;
+    if (x.p.envio_carrier) {
+        try {
+            g = await envia.generar({ ...base, carrier: x.p.envio_carrier, servicio: x.p.envio_servicio, yaElegida: true });
+            nombre = String(x.p.envio_servicio_nombre || '').split(' · ').slice(1).join(' · ');
+        } catch (e) {
+            // Solo si la paquetería la rechazó (400). Si no respondió, la guía
+            // pudo haberse creado: no se genera otra.
+            if (e.status !== 400 || envia.faltaDestino(destino).length) throw e;
+        }
+    }
+    if (!g) {
+        const { opciones } = await envia.cotizar(base);
+        if (!opciones.length) throw new Error('Ninguna paquetería dio precio para este envío; captura la guía a mano');
+        g = await envia.generar({ ...base, carrier: opciones[0].carrier, servicio: opciones[0].servicio });
+        nombre = opciones[0].descripcion;
+    }
+    return { g, servicioNombre: String(nombre || g.servicio).slice(0, 120), destino, cajas: x.cajas };
+}
+// Guía del cambio para el cliente y el panel.
+const SQL_GUIA_CAMBIO = `d.guia, d.transportista, (SELECT json_build_object('servicio', e.servicio_nombre, 'etiqueta_url', e.etiqueta_url, 'rastreo_url', e.rastreo_url, 'costo', e.costo)
+                          FROM envios_paqueteria e WHERE e.devolucion_id = d.id AND NOT e.cancelada AND NOT e.cancelacion_pendiente ORDER BY e.id DESC LIMIT 1) AS envio_cambio`;
+async function rastreoDeDevolucion(d, opciones) {
+    const e = (await pool.query(`SELECT * FROM envios_paqueteria WHERE devolucion_id = $1 AND NOT cancelada AND NOT cancelacion_pendiente ORDER BY id DESC LIMIT 1`, [d.id])).rows[0];
+    return e ? rastreoDeEnvio(e, opciones) : { con_recorrido: false, guia: d.guia };
+}
+
 const DEV = {
     dias: Number(process.env.DEVOLUCION_DIAS) || 30,
     umbralAdmin: Number(process.env.DEVOLUCION_UMBRAL_ADMIN) || 3000,   // reembolsos mayores: solo administrador
@@ -3639,7 +3712,7 @@ app.get('/api/pedidos/:id/devolucion', requireCliente, asyncRoute(async (req, re
 // devoluciones con sus fechas, y los pedidos que todavía puede devolver.
 app.get('/api/clientes/:id/devoluciones', asyncRoute(async (req, res) => {
     const devs = (await pool.query(
-        `SELECT d.id, d.folio, d.estado, d.motivo, d.descripcion, d.resolucion, d.reembolso_via, d.monto, d.incluye_envio, d.nota_equipo, d.reembolso_ref,
+        `SELECT d.id, d.folio, d.estado, d.motivo, d.descripcion, d.resolucion, d.reembolso_via, d.monto, d.incluye_envio, d.nota_equipo, d.reembolso_ref, ${SQL_GUIA_CAMBIO},
                 d.fecha, d.fecha_revision, d.fecha_recibida, d.fecha_cierre, pe.id AS pedido_id, pe.numero_orden,
                 COALESCE(json_agg(json_build_object('nombre', p.nombre, 'cantidad', di.cantidad, 'imagen_url', p.imagen_url, 'producto_id', di.producto_id) ORDER BY di.id)
                          FILTER (WHERE di.id IS NOT NULL), '[]') AS items
@@ -3657,6 +3730,7 @@ app.get('/api/clientes/:id/devoluciones', asyncRoute(async (req, res) => {
         elegibles.push({ id: pe.id, numero_orden: pe.numero_orden, fecha_entrega: pe.fecha_entrega, limite: o.limite, abierta,
             items: o.items.filter((i) => i.disponibles > 0).map((i) => ({ nombre: i.nombre, disponibles: i.disponibles, imagen_url: i.imagen_url })) });
     }
+    for (const d of devs) if (d.envio_cambio) d.envio_cambio = { servicio: d.envio_cambio.servicio, rastreo_url: d.envio_cambio.rastreo_url };   // el costo es interno
     res.json({ devoluciones: devs, elegibles, estados: DEV.estados, motivos: DEV.motivos, vias: DEV.vias, dias: DEV.dias,
         direccion: process.env.DEVOLUCIONES_DIRECCION || null });
 }));
@@ -3712,6 +3786,13 @@ app.post('/api/pedidos/:id/devolucion', limiteDinero, requireCliente, asyncRoute
             + ' La revisamos en 1 a 2 días hábiles y te avisamos por correo cómo enviarnos el producto.');
         res.status(201).json({ message: `Solicitud ${folio} enviada. Te avisamos por correo cuando la revisemos.`, devolucion: d });
     } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
+}));
+
+// Recorrido del cambio que se le envió
+app.get('/api/devoluciones/:id/rastreo', requireCliente, asyncRoute(async (req, res) => {
+    const d = (await pool.query('SELECT * FROM devoluciones WHERE id = $1 AND cliente_id = $2', [req.params.id, req.cliente.id])).rows[0];
+    if (!d) return res.status(404).json({ message: 'Devolución no encontrada' });
+    res.json(await rastreoDeDevolucion(d, { forzar: req.query.actualizar === '1' }));
 }));
 
 app.post('/api/devoluciones/:id/cancelar', requireCliente, asyncRoute(async (req, res) => {
@@ -3833,7 +3914,7 @@ app.get('/api/pedidos/cliente/:clienteId', requireCliente, mismoCliente, asyncRo
         `SELECT p.*, STRING_AGG(pr.nombre, ', ') AS productos,
                 (SELECT json_build_object('id', f.id, 'estado', f.estado, 'uuid', f.uuid, 'serie', f.serie, 'folio', f.folio, 'rfc', f.rfc, 'modo', f.modo)
                    FROM facturas f WHERE f.pedido_id = p.id ORDER BY f.id DESC LIMIT 1) AS factura,
-                EXISTS (SELECT 1 FROM envios_paqueteria e WHERE e.pedido_id = p.id AND NOT e.cancelada) AS con_recorrido
+                EXISTS (SELECT 1 FROM envios_paqueteria e WHERE e.pedido_id = p.id AND e.devolucion_id IS NULL AND NOT e.cancelada AND NOT e.cancelacion_pendiente) AS con_recorrido
          FROM pedidos p LEFT JOIN pedido_items pi ON p.id = pi.pedido_id
          LEFT JOIN productos pr ON pi.producto_id = pr.id
          WHERE p.cliente_id = $1 AND NOT COALESCE(p.regresado_carrito, FALSE) GROUP BY p.id ORDER BY p.fecha_pedido DESC`,
@@ -5159,7 +5240,7 @@ app.post('/api/admin/facturas/:id/cancelar', asyncRoute(async (req, res) => {
 // Devoluciones: equipo
 app.get('/api/admin/devoluciones', asyncRoute(async (req, res) => {
     const r = await pool.query(
-        `SELECT d.*, p.numero_orden, p.metodo_tipo, p.total AS total_pedido, c.nombre AS cliente_nombre, c.correo AS cliente_correo,
+        `SELECT d.*, ${SQL_GUIA_CAMBIO}, p.numero_orden, p.metodo_tipo, p.total AS total_pedido, c.nombre AS cliente_nombre, c.correo AS cliente_correo,
                 ur.nombre AS revisado_nombre, uc.nombre AS cerrado_nombre,
                 EXISTS (SELECT 1 FROM facturas f WHERE f.pedido_id = p.id AND f.estado = 'timbrada') AS facturado,
                 COALESCE(json_agg(json_build_object('id', di.id, 'nombre', pr.nombre, 'producto_id', di.producto_id, 'cantidad', di.cantidad,
@@ -5220,8 +5301,40 @@ app.post('/api/admin/devoluciones/:id/recibir', asyncRoute(async (req, res) => {
     } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
 }));
 
-app.post('/api/admin/devoluciones/:id/cerrar', limiteDinero, asyncRoute(async (req, res) => {
+// Datos para enviar el cambio: con qué paquetería sale, a dónde y en cuántas cajas.
+app.get('/api/admin/devoluciones/:id/envia', asyncRoute(async (req, res) => {
+    const d = (await pool.query('SELECT * FROM devoluciones WHERE id = $1', [req.params.id])).rows[0];
+    if (!d) return res.status(404).json({ message: 'Devolución no encontrada' });
+    const x = await datosGuiaCambio(d);
+    res.json({ activo: envia.configurado() && !!x.destino, destino: x.destino, faltan: x.destino ? envia.faltaDestino(x.destino) : [], estados: envia.ESTADOS,
+        cajas: x.cajas, eleccion: x.p.envio_carrier ? { carrier: x.p.envio_carrier, nombre: x.p.envio_servicio_nombre } : null });
+}));
+app.get('/api/admin/devoluciones/:id/rastreo', asyncRoute(async (req, res) => {
+    const d = (await pool.query('SELECT * FROM devoluciones WHERE id = $1', [req.params.id])).rows[0];
+    if (!d) return res.status(404).json({ message: 'Devolución no encontrada' });
+    res.json(await rastreoDeDevolucion(d, { forzar: req.query.actualizar === '1' }));
+}));
+
+app.post('/api/admin/devoluciones/:id/cerrar', limiteDinero, (req, res, next) => rutaEnvio(unaGuiaALaVez('d', cerrarDevolucion))(req, res, next));
+async function cerrarDevolucion(req, res) {
     const accion = req.body.accion === 'cambiar' ? 'cambiar' : 'reembolsar';
+    // Cambio con guía de la paquetería: se genera antes de tocar el inventario;
+    // si algo falla después, la guía se cancela.
+    let nueva = null;   // { g, servicioNombre, destino, cajas }
+    let manual = null;
+    if (accion === 'cambiar') {
+        if (req.body.generar) {
+            const d0 = (await pool.query('SELECT * FROM devoluciones WHERE id = $1', [req.params.id])).rows[0];
+            if (!d0) return res.status(404).json({ message: 'Devolución no encontrada' });
+            if (d0.estado !== 'recibida') return res.status(400).json({ message: 'Primero registra que se recibió el producto' });
+            nueva = await generarGuiaCambio(d0, req.body.destino);
+        } else {
+            manual = leerGuia(req.body);
+            if (!manual.guia) return res.status(400).json({ message: 'Escribe la paquetería y el número de guía del envío del cambio' });
+        }
+    }
+    let guardado = false;
+    const descartar = async () => { if (nueva && !guardado) await descartarGuia({ pedidoId: (await pool.query('SELECT pedido_id FROM devoluciones WHERE id = $1', [req.params.id])).rows[0].pedido_id, devolucionId: Number(req.params.id), ...nueva, usuarioId: req.usuario.id }); };
     const client = await pool.connect();
     try {
         await client.query('BEGIN');
@@ -5232,8 +5345,9 @@ app.post('/api/admin/devoluciones/:id/cerrar', limiteDinero, asyncRoute(async (r
         const items = (await client.query('SELECT di.*, pr.nombre, pr.stock, pr.costo_unitario, pr.precio FROM devolucion_items di LEFT JOIN productos pr ON pr.id = di.producto_id WHERE di.devolucion_id = $1', [d.id])).rows;
 
         if (accion === 'cambiar') {
-            const guia = String(req.body.guia || '').trim().slice(0, 60);
-            if (guia.length < 4) { await client.query('ROLLBACK'); return res.status(400).json({ message: 'Escribe el número de guía del envío del cambio' }); }
+            const guia = nueva ? nueva.g.guia : manual.guia;
+            const transportista = nueva ? nombrePaqueteria(nueva.g.carrier) : manual.transportista;
+            if (manual) respetarPaqueteria(req, p, transportista);
             for (const it of items) {
                 const pr = (await client.query('SELECT stock FROM productos WHERE id = $1 FOR UPDATE', [it.producto_id])).rows[0];
                 if (!pr || pr.stock < it.cantidad) { await client.query('ROLLBACK'); return res.status(400).json({ message: `No hay existencias de "${it.nombre}" para el cambio; ofrécele el reembolso` }); }
@@ -5243,11 +5357,14 @@ app.post('/api/admin/devoluciones/:id/cerrar', limiteDinero, asyncRoute(async (r
                      VALUES ($1,'salida',$2,$3,'reemplazo_cliente',$4,$5)`,
                     [it.producto_id, it.cantidad, `Cambio por devolución ${d.folio}`, req.usuario.id, redondear(Number(it.costo_unitario || it.precio || 0) * it.cantidad)]);
             }
-            await client.query(`UPDATE devoluciones SET estado = 'cambiada', reembolso_ref = $2, cerrado_por = $3 WHERE id = $1`, [d.id, `Guía ${guia}`, req.usuario.id]);
-            await auditar(client, req, { accion: 'devolucion_cambio', entidad: 'pedido', entidad_id: d.pedido_id, despues: { folio: d.folio, guia } });
+            await client.query(`UPDATE devoluciones SET estado = 'cambiada', reembolso_ref = $2, cerrado_por = $3, guia = $4, transportista = $5 WHERE id = $1`, [d.id, `Guía ${guia}`, req.usuario.id, guia, transportista]);
+            if (nueva) await guardarEnvio(client, { pedidoId: d.pedido_id, devolucionId: d.id, ...nueva, usuarioId: req.usuario.id });
+            await registrarProceso(client, d.pedido_id, 'envio', `Cambio ${d.folio} enviado con ${transportista}, guía ${guia}${nueva && nueva.g.precio != null ? ` · costo ${formatoMXN(nueva.g.precio)}` : ''}`, { usuarioId: req.usuario.id, automatico: false });
+            await auditar(client, req, { accion: 'devolucion_cambio', entidad: 'pedido', entidad_id: d.pedido_id, despues: { folio: d.folio, guia, transportista } });
             await client.query('COMMIT');
-            avisarDevolucion(d, 'Tu cambio va en camino', `Enviamos tu cambio de ${items.map((i) => `${i.cantidad} × ${i.nombre}`).join(', ')}. Número de guía: ${guia}.`);
-            return res.json({ message: 'Cambio registrado; se descontó del inventario y le avisamos al cliente' });
+            guardado = true;
+            avisarDevolucion(d, 'Tu cambio va en camino', `Enviamos tu cambio de ${items.map((i) => `${i.cantidad} × ${i.nombre}`).join(', ')}. Paquetería: ${transportista}. Número de guía: ${guia}.`);
+            return res.json({ message: `Cambio enviado con ${transportista}, guía ${guia}; se descontó del inventario y le avisamos al cliente`, guia, transportista, etiqueta_url: nueva ? nueva.g.etiqueta_url : null });
         }
 
         // Reembolso
@@ -5298,8 +5415,11 @@ app.post('/api/admin/devoluciones/:id/cerrar', limiteDinero, asyncRoute(async (r
         await client.query('ROLLBACK').catch(() => {});
         if (e.paypal || e.publico) return res.status(e.status && e.status < 600 ? e.status : 502).json({ message: e.message });
         throw e;
-    } finally { client.release(); }
-}));
+    } finally {
+        client.release();
+        await descartar();   // guía generada que no se llegó a usar
+    }
+};
 
 // Consulta de la bitácora (solo administrador: no hay regla para otros roles)
 app.get('/api/admin/auditoria', asyncRoute(async (req, res) => {
@@ -7701,9 +7821,12 @@ const cambiarEstadoPedido = asyncRoute(async (req, res) => {
             throw new Error(`Un pedido "${pedido.estado}" no puede regresar a "${estado}"`);
         }
         const { guia, transportista } = leerGuia(req.body);
+        if (guia) respetarPaqueteria(req, pedido, transportista);
         // Un pedido con dirección de envío no sale sin guía: el cliente la
         // necesita para ver dónde viene su paquete (aviso y correo).
-        if (estado === 'enviado' && pedido.direccion_envio && !(guia || pedido.numero_guia)) {
+        // Tampoco se salta a "entregado" sin ella (solo se dejan cerrar los
+        // pedidos viejos que ya estaban enviados sin guía).
+        if ((estado === 'enviado' || (estado === 'entregado' && pedido.estado !== 'enviado')) && pedido.direccion_envio && !(guia || pedido.numero_guia)) {
             throw new Error('Escribe la paquetería y el número de guía: el cliente los recibe para rastrear su pedido');
         }
         if (guia || transportista) {
@@ -7747,6 +7870,15 @@ function leerGuia(body = {}) {
     if (guia && guia.length < 6) throw new Error('El número de guía parece incompleto (mínimo 6 caracteres)');
     if (guia && !transportista) throw new Error('Elige la paquetería de la guía');
     return { guia, transportista };
+}
+
+// Guía capturada a mano: si el cliente eligió (y pagó) una paquetería, es esa.
+// Solo un administrador puede registrar otra.
+function respetarPaqueteria(req, pedido, transportista) {
+    if (!pedido.envio_carrier || (req.usuario && req.usuario.rol === 'admin')) return;
+    const suya = Paqueterias.buscar(pedido.envio_carrier);
+    const esta = Paqueterias.buscar(transportista);
+    if (suya && (!esta || esta.id !== suya.id)) throw new Error(`El cliente eligió ${suya.nombre}: la guía debe ser de esa paquetería. Solo un administrador puede usar otra.`);
 }
 
 // Avisa al cliente (campana y correo) la guía de un pedido ya enviado:
@@ -7799,6 +7931,7 @@ const guardarGuia = asyncRoute(async (req, res) => {
         const { guia, transportista } = leerGuia(req.body);
         if (!guia) throw new Error('Escribe el número de guía');
         if (guia === pedido.numero_guia && transportista === pedido.transportista) throw new Error('La guía no cambió');
+        respetarPaqueteria(req, pedido, transportista);
         if (await envioActivo(client, pedido.id)) throw new Error('Esta guía la generó la paquetería: cancélala antes de escribir otra');
         await client.query('UPDATE pedidos SET numero_guia = $2, transportista = $3, rastreo_url = NULL WHERE id = $1', [pedido.id, guia, transportista]);
         await registrarProceso(client, pedido.id, 'envio', `Guía ${pedido.numero_guia ? 'corregida' : 'registrada'}: ${transportista} ${guia}`,
@@ -7840,19 +7973,81 @@ const rutaEnvio = (fn) => asyncRoute(async (req, res, next) => {
         throw e;
     }
 });
-const ESTADO_ENVIO = [
-    [/deliver|entregad/, 'Entregado'], [/out.?for|reparto|ruta de entrega/, 'En reparto'],
-    [/cancel/, 'Guía cancelada'], [/return|devuel/, 'Regresa al remitente'],
-    [/exception|incid|delay|retras|problem/, 'Con incidencia'],
-    [/transit|shipped|picked|recolect|camino|transito|tránsito/, 'En camino'],
-    [/created|creada|pending|label|information|informacion/, 'Guía creada, esperando recolección'],
-];
-const estadoEnvioTexto = (s) => { const t = String(s || '').toLowerCase(); const m = ESTADO_ENVIO.find(([re]) => re.test(t)); return m ? m[1] : (s || null); };
+const ESTADO_ENVIO = { creada: 'Guía creada, esperando recolección', camino: 'En camino', reparto: 'En reparto', entregado: 'Entregado',
+    incidencia: 'Con incidencia', regresa: 'Regresa al remitente', cancelada: 'Guía cancelada' };
+const estadoEnvioTexto = (s) => ESTADO_ENVIO[envia.claseEstado(s)] || s || null;
 const nombrePaqueteria = (carrier) => { const p = Paqueterias.buscar(carrier); return p && p.id !== 'otra' ? p.nombre : String(carrier || '').toUpperCase(); };
 
+// Guía vigente del pedido. No cuentan las que están por cancelarse ni las de
+// un cambio por devolución (esas van con su devolución).
 async function envioActivo(db, pedidoId) {
-    const r = await db.query('SELECT * FROM envios_paqueteria WHERE pedido_id = $1 AND NOT cancelada ORDER BY id DESC LIMIT 1', [pedidoId]);
+    const r = await db.query(`SELECT * FROM envios_paqueteria WHERE pedido_id = $1 AND devolucion_id IS NULL AND NOT cancelada AND NOT cancelacion_pendiente
+                              ORDER BY id DESC LIMIT 1`, [pedidoId]);
     return r.rows[0] || null;
+}
+// Todos los números de una guía (uno por caja cuando la paquetería los separa).
+const guiasDeEnvio = (e) => [...new Set([e.guia, ...(Array.isArray(e.guias) ? e.guias : [])].filter(Boolean))];
+
+// Guarda la guía que acaba de dar la paquetería.
+async function guardarEnvio(db, { pedidoId, devolucionId = null, g, servicioNombre, destino, cajas, usuarioId, porCancelar = false }) {
+    const r = await db.query(
+        `INSERT INTO envios_paqueteria (pedido_id, devolucion_id, modo, carrier, servicio, servicio_nombre, guia, guias, etiqueta_url, rastreo_url, costo, moneda,
+                                        destino, paquete, estado, creado_por, cancelacion_pendiente)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'Created',$15,$16) RETURNING *`,
+        [pedidoId, devolucionId, envia.CFG.modo, g.carrier, g.servicio, servicioNombre, g.guia, JSON.stringify(g.guias || [g.guia]), g.etiqueta_url, g.rastreo_url,
+            g.precio, g.moneda, JSON.stringify(destino || {}), JSON.stringify(cajas || []), usuarioId, porCancelar]);
+    return r.rows[0];
+}
+// La guía se generó pero no se pudo guardar en el pedido (p. ej. lo cancelaron
+// en ese momento): queda registrada y se cancela en la paquetería.
+async function descartarGuia(datos) {
+    try { await intentarCancelarGuia(await guardarEnvio(pool, { ...datos, porCancelar: true })); }
+    catch (e) {
+        console.error(`Guía ${datos.g.guia} sin pedido:`, e.message);
+        envia.cancelar(datos.g.carrier, datos.g.guia).catch((e2) => console.error(`Guía ${datos.g.guia}: CANCÉLALA a mano en Envia.com (${e2.message})`));
+    }
+}
+
+// Cancela en la paquetería la guía de un pedido cancelado. Solo se marca
+// cancelada si la paquetería lo confirma: si falla queda "por cancelar", se
+// reintenta cada CANCELAR_REINTENTO_MIN minutos y el equipo recibe un aviso
+// (en producción una guía sin cancelar se cobra).
+const CANCELAR_REINTENTO_MIN = 30;
+const CANCELAR_INTENTOS = 48;
+const cancelandoGuias = new Set();
+async function intentarCancelarGuia(e) {
+    if (cancelandoGuias.has(e.id)) return { ok: false, motivo: 'ya se está cancelando' };
+    cancelandoGuias.add(e.id);
+    const nombre = `${e.guia} (${nombrePaqueteria(e.carrier)})`;
+    try {
+        let reembolso = null;
+        try {
+            exigirEnvia();
+            if (e.modo !== envia.CFG.modo) throw new Error(`la guía es de ${e.modo} y el servidor está en ${envia.CFG.modo}`);
+            for (const g of guiasDeEnvio(e)) {
+                const c = await envia.cancelar(e.carrier, g);
+                if (c.reembolso) reembolso = (reembolso || 0) + c.reembolso;
+            }
+        } catch (err) {
+            const u = await pool.query(`UPDATE envios_paqueteria SET cancelacion_pendiente = TRUE, cancelacion_error = $2, cancelacion_intentos = cancelacion_intentos + 1,
+                                               cancelacion_ultimo = CURRENT_TIMESTAMP WHERE id = $1 AND NOT cancelada RETURNING cancelacion_intentos`, [e.id, String(err.message).slice(0, 300)]);
+            console.error(`Guía ${nombre}: no se canceló en la paquetería (${err.message})`);
+            if (u.rows[0] && u.rows[0].cancelacion_intentos === 1) {
+                await registrarProceso(pool, e.pedido_id, 'envio', `La guía ${nombre} NO se pudo cancelar en la paquetería: ${err.message}. Se reintenta sola`);
+                await avisarEquipoEnvio(e.pedido_id, `Guía por cancelar: ${e.guia}`, `${nombrePaqueteria(e.carrier)} no la canceló y se podría cobrar. Se reintenta sola; revísala en Envia.com`);
+            }
+            return { ok: false, motivo: err.message };
+        }
+        await pool.query(`UPDATE envios_paqueteria SET cancelada = TRUE, cancelada_fecha = CURRENT_TIMESTAMP, cancelacion_pendiente = FALSE, cancelacion_error = NULL WHERE id = $1`, [e.id]);
+        await registrarProceso(pool, e.pedido_id, 'envio', `Guía ${nombre} cancelada en la paquetería${reembolso ? `; se reembolsaron ${formatoMXN(reembolso)}` : ''}`);
+        return { ok: true, reembolso };
+    } finally { cancelandoGuias.delete(e.id); }
+}
+async function avisarEquipoEnvio(pedidoId, titulo, cuerpo, url = null) {
+    const p = (await pool.query('SELECT numero_orden FROM pedidos WHERE id = $1', [pedidoId])).rows[0] || {};
+    await notif.crear([{ categoria: 'envios', titulo: `${titulo} · ${p.numero_orden || ''}`.slice(0, 160), cuerpo, url,
+        urls: url ? undefined : [['pedidos', `/admin/pedidos.html?open=${pedidoId}`], ['ordenes-erp', `/admin/ordenes-erp.html?open=${pedidoId}`], ['ordenes-compra', `/admin/ordenes-compra.html`]] }])
+        .catch((e) => console.error('Aviso de envío:', e.message));
 }
 
 // Al cancelar un pedido se cancela también su guía (si la paquetería aún no
@@ -7860,14 +8055,19 @@ async function envioActivo(db, pedidoId) {
 function liberarGuiaEnvia(pedidoId) {
     (async () => {
         const e = await envioActivo(pool, pedidoId);
-        if (!e) return;
-        if (envia.configurado()) {
-            try { await envia.cancelar(e.carrier, e.guia); }
-            catch (err) { console.error(`Guía ${e.guia}: no se canceló en la paquetería (${err.message})`); }
-        }
-        await pool.query('UPDATE envios_paqueteria SET cancelada = TRUE, cancelada_fecha = CURRENT_TIMESTAMP WHERE id = $1', [e.id]);
-        await registrarProceso(pool, pedidoId, 'envio', `Guía ${e.guia} (${nombrePaqueteria(e.carrier)}) cancelada junto con el pedido`);
+        if (e) await intentarCancelarGuia(e);
     })().catch((err) => console.error('Cancelar guía del pedido:', err.message));
+}
+// Cada minuto: guías de pedidos cancelados que siguen vivas en la paquetería.
+async function reintentarCancelaciones() {
+    if (!envia.configurado()) return;
+    const r = await pool.query(
+        `SELECT e.* FROM envios_paqueteria e JOIN pedidos p ON p.id = e.pedido_id
+         WHERE NOT e.cancelada AND e.modo = $1 AND e.cancelacion_intentos < $2
+           AND (e.cancelacion_pendiente OR (p.estado = 'cancelado' AND e.devolucion_id IS NULL))
+           AND (e.cancelacion_ultimo IS NULL OR e.cancelacion_ultimo < CURRENT_TIMESTAMP - ($3 || ' minutes')::interval)
+         ORDER BY e.cancelacion_ultimo NULLS FIRST LIMIT 5`, [envia.CFG.modo, CANCELAR_INTENTOS, String(CANCELAR_REINTENTO_MIN)]);
+    for (const e of r.rows) await intentarCancelarGuia(e);
 }
 
 // Propuesta de destino para la guía a partir del cliente y de la dirección
@@ -7895,7 +8095,8 @@ async function destinoSugerido(pedido) {
     }
     const partes = (guardada ? String(guardada.calle) : texto).split(',').map((s) => s.trim()).filter(Boolean);
     const primera = partes.shift() || '';
-    const m = primera.match(/^(.*?)\s*(?:#|no\.?|núm\.?|num\.?)?\s*(\d+[A-Za-z]?(?:\s*(?:int\.?|interior)\s*\S+)?)$/i);
+    // "No." solo como palabra aparte: en "Moreno 12" es parte de la calle.
+    const m = primera.match(/^(.*?)(?:\s*#|\s+(?:no|núm|num)\b\.?)?\s*(\d+[A-Za-z]?(?:\s*(?:int\.?|interior)\s*\S+)?)$/i);
     let interior = '';
     if (m && m[1]) {
         d.calle = m[1].trim();
@@ -7924,12 +8125,12 @@ async function destinoSugerido(pedido) {
     return d;
 }
 
-// Caja del pedido con el peso y medidas de sus productos (como en el carrito).
-async function paqueteDelPedido(pedidoId) {
+// Cajas del pedido con el peso y medidas de sus productos (como en el carrito).
+async function cajasDelPedido(pedidoId) {
     const r = await pool.query(`SELECT pi.cantidad, p.peso_kg, p.largo_cm, p.ancho_cm, p.alto_cm, p.tipo_componente, c.nombre AS categoria
                                 FROM pedido_items pi JOIN productos p ON p.id = pi.producto_id LEFT JOIN categorias c ON c.id = p.categoria_id
                                 WHERE pi.pedido_id = $1`, [pedidoId]);
-    return r.rows.length ? paqueteDeProductos(r.rows) : null;
+    return r.rows.length ? cajasDeProductos(r.rows) : null;
 }
 
 const contenidoPedido = async (pedidoId) => {
@@ -7959,20 +8160,24 @@ app.get('/api/admin/pedidos/:id/envia', rutaEnvio(async (req, res) => {
     const p = await pedidoParaGuia(req.params.id);
     const e = await envioActivo(pool, p.id);
     const cont = await contenidoPedido(p.id);
+    const destino = await destinoSugerido(p);
+    const pend = (await pool.query(`SELECT * FROM envios_paqueteria WHERE pedido_id = $1 AND cancelacion_pendiente AND NOT cancelada ORDER BY id DESC LIMIT 1`, [p.id])).rows[0];
     res.json({
         activo: envia.configurado(),
         modo: envia.CFG.modo,
         faltantes: envia.configurado() ? [] : envia.faltantes(),
         paqueterias: envia.CFG.paqueterias.map((id) => ({ id, nombre: nombrePaqueteria(id) })),
         estados: envia.ESTADOS,
-        destino: await destinoSugerido(p),
+        destino,
+        faltan: envia.faltaDestino(destino),
         paquete: { ...envia.CFG.paquete },
         valor: Number(p.subtotal) || 0,
         contenido: cont.texto,
-        paquete_pedido: await paqueteDelPedido(p.id),
+        cajas: await cajasDelPedido(p.id) || [{ ...envia.CFG.paquete, piezas: cont.piezas }],
+        por_cancelar: pend ? { guia: pend.guia, paqueteria: nombrePaqueteria(pend.carrier), error: pend.cancelacion_error, intentos: pend.cancelacion_intentos, ultimo: pend.cancelacion_ultimo } : null,
         eleccion: p.envio_carrier ? { carrier: p.envio_carrier, servicio: p.envio_servicio, nombre: p.envio_servicio_nombre,
             entrega: p.envio_entrega, sucursal: p.envio_sucursal, costo: p.envio_costo_paqueteria, cobrado: Number(p.envio) } : null,
-        envio: e ? { carrier: e.carrier, paqueteria: nombrePaqueteria(e.carrier), servicio: e.servicio_nombre || e.servicio, guia: e.guia,
+        envio: e ? { carrier: e.carrier, paqueteria: nombrePaqueteria(e.carrier), servicio: e.servicio_nombre || e.servicio, guia: e.guia, guias: guiasDeEnvio(e),
             costo: e.costo, moneda: e.moneda, etiqueta_url: e.etiqueta_url, rastreo_url: e.rastreo_url, fecha: e.fecha } : null,
     });
 }));
@@ -7987,7 +8192,7 @@ app.post('/api/admin/pedidos/:id/envia/cotizar', rutaEnvio(async (req, res) => {
     const p = await pedidoParaGuia(req.params.id);
     validarPedidoParaGuia(p);
     const cont = await contenidoPedido(p.id);
-    const r = await envia.cotizar({ destino: req.body.destino, paquete: req.body.paquete, contenido: cont.texto, valor: p.subtotal });
+    const r = await envia.cotizar({ destino: req.body.destino, paquete: req.body.paquete || await cajasDelPedido(p.id), contenido: cont.texto, valor: p.subtotal });
     if (!r.opciones.length) {
         const motivo = r.errores.map((e) => `${nombrePaqueteria(e.carrier)}: ${e.motivo}`).join(' · ');
         throw Object.assign(new Error(`Ninguna paquetería dio precio para este destino${motivo ? ` (${motivo})` : ''}`), { status: 400, publico: true });
@@ -7998,25 +8203,51 @@ app.post('/api/admin/pedidos/:id/envia/cotizar', rutaEnvio(async (req, res) => {
     });
 }));
 
-app.post('/api/admin/pedidos/:id/envia/generar', rutaEnvio(async (req, res) => {
+// Una guía a la vez por pedido o devolución (doble clic o dos personas).
+const generandoGuias = new Set();
+const unaGuiaALaVez = (tipo, fn) => async (req, res, next) => {
+    const k = `${tipo}${Number(req.params.id)}`;
+    if (generandoGuias.has(k)) throw new Error('Ya se está generando esta guía; espera unos segundos');
+    generandoGuias.add(k);
+    try { await fn(req, res, next); } finally { generandoGuias.delete(k); }
+};
+// Destino con lo que capturó el cliente; de `extra` solo se toma lo que falte.
+function completarDestino(destino, extra) {
+    const d = { ...destino };
+    for (const { campo } of envia.faltaDestino(destino)) if (extra && extra[campo]) d[campo] = String(extra[campo]).trim();
+    return d;
+}
+
+app.post('/api/admin/pedidos/:id/envia/generar', rutaEnvio(unaGuiaALaVez('p', async (req, res) => {
     exigirEnvia();
     const p = await pedidoParaGuia(req.params.id);
     validarPedidoParaGuia(p);
     if (p.estado === 'enviado' && p.numero_guia) throw new Error('El pedido ya salió con guía; corrígela a mano si hace falta');
     if (await envioActivo(pool, p.id)) throw new Error('Este pedido ya tiene una guía generada; cancélala antes de generar otra');
     const cont = await contenidoPedido(p.id);
-    const { destino, paquete, carrier, servicio } = req.body || {};
-    // El servicio lo eligió (y pagó) el cliente: otro distinto solo lo usa un
-    // administrador y con motivo, y queda en la bitácora con la diferencia de costo.
-    const motivoCambio = String((req.body && req.body.motivo_cambio) || '').trim().slice(0, 300);
-    const cambiaServicio = !!p.envio_carrier && (String(carrier || '').toLowerCase() !== p.envio_carrier || String(servicio || '') !== String(p.envio_servicio || ''));
-    if (cambiaServicio) {
+    const b = req.body || {};
+    // La paquetería, el servicio y la dirección son los que eligió el cliente
+    // al comprar: salen del pedido y del formulario solo se toma lo que falte.
+    // Otro servicio o dirección solo lo usa un administrador y con motivo, y
+    // queda en la bitácora con la diferencia de costo.
+    const motivoCambio = String(b.motivo_cambio || '').trim().slice(0, 300);
+    const otro = !!(b.carrier || b.servicio) && (String(b.carrier || '').toLowerCase() !== p.envio_carrier || String(b.servicio || '') !== String(p.envio_servicio || ''));
+    const cambiaServicio = !!p.envio_carrier && otro;
+    const cambiaAlgo = !!p.envio_carrier && (otro || !!motivoCambio);
+    if (cambiaAlgo) {
         if (req.usuario.rol !== 'admin') throw new Error('El cliente eligió y pagó otro servicio de envío. Solo un administrador puede generar la guía con uno distinto.');
-        if (motivoCambio.length < 10) throw new Error('Escribe por qué se cambia el servicio que eligió el cliente (mínimo 10 caracteres)');
+        if (motivoCambio.length < 10) throw new Error('Escribe por qué se cambia lo que eligió el cliente (mínimo 10 caracteres)');
     }
-    const g = await envia.generar({ destino, paquete, contenido: cont.texto, valor: p.subtotal, carrier, servicio, referencia: p.numero_orden });
+    const delCliente = !!p.envio_carrier && !cambiaAlgo;
+    const carrier = delCliente ? p.envio_carrier : b.carrier || p.envio_carrier;
+    const servicio = delCliente ? p.envio_servicio : b.servicio || p.envio_servicio;
+    const destino = delCliente ? completarDestino(await destinoSugerido(p), b.destino) : b.destino;
+    const cajas = (!delCliente && b.paquete ? [].concat(b.paquete) : await cajasDelPedido(p.id)) || [{ ...envia.CFG.paquete }];
+    const g = await envia.generar({ destino, paquete: cajas, contenido: cont.texto, valor: p.subtotal, carrier, servicio, referencia: p.numero_orden, yaElegida: !cambiaServicio && !!p.envio_carrier });
     const transportista = nombrePaqueteria(g.carrier);
-    const servicioNombre = String((req.body && req.body.servicio_nombre) || g.servicio).slice(0, 120);
+    // envio_servicio_nombre es "Paquetería · servicio": aquí solo el servicio.
+    const servicioNombre = String((!cambiaServicio && p.envio_carrier && String(p.envio_servicio_nombre || '').split(' · ').slice(1).join(' · ')) || b.servicio_nombre || g.servicio).slice(0, 120);
+    const datosEnvio = { pedidoId: p.id, g, servicioNombre, destino, cajas, usuarioId: req.usuario.id };
     // Sin página de la paquetería (sandbox): "Rastrear" abre el recorrido en Mis pedidos.
     const rastreoUrl = g.rastreo_url || rastreoPropio(p.id);
     const client = await pool.connect();
@@ -8025,23 +8256,20 @@ app.post('/api/admin/pedidos/:id/envia/generar', rutaEnvio(async (req, res) => {
         const pr = await client.query('SELECT * FROM pedidos WHERE id = $1 FOR UPDATE', [p.id]);
         const actual = pr.rows[0];
         if (!actual || ['cancelado', 'entregado'].includes(actual.estado)) throw new Error('El pedido cambió mientras se generaba la guía');
-        await client.query(
-            `INSERT INTO envios_paqueteria (pedido_id, modo, carrier, servicio, servicio_nombre, guia, etiqueta_url, rastreo_url, costo, moneda, destino, paquete, estado, creado_por)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'Created',$13)`,
-            [p.id, envia.CFG.modo, g.carrier, g.servicio, servicioNombre, g.guia, g.etiqueta_url, g.rastreo_url, g.precio, g.moneda,
-                JSON.stringify(destino || {}), JSON.stringify(paquete || {}), req.usuario.id]);
+        await guardarEnvio(client, datosEnvio);
         await client.query('UPDATE pedidos SET numero_guia = $2, transportista = $3, rastreo_url = $4 WHERE id = $1', [p.id, g.guia, transportista, rastreoUrl]);
         const dif = cambiaServicio && g.precio != null && p.envio_costo_paqueteria != null ? redondear(g.precio - Number(p.envio_costo_paqueteria)) : null;
         await registrarProceso(client, p.id, 'envio', `Guía generada con ${transportista} (${servicioNombre}): ${g.guia}${g.precio != null ? ` · costo ${formatoMXN(g.precio)}` : ''}`
-            + (cambiaServicio ? `. Servicio distinto al que eligió el cliente (${p.envio_servicio_nombre})${dif != null ? `; diferencia de costo ${dif >= 0 ? '+' : '−'}${formatoMXN(Math.abs(dif))}` : ''}. Motivo: ${motivoCambio}` : ''),
+            + (cambiaServicio ? `. Servicio distinto al que eligió el cliente (${p.envio_servicio_nombre})${dif != null ? `; diferencia de costo ${dif >= 0 ? '+' : '−'}${formatoMXN(Math.abs(dif))}` : ''}. Motivo: ${motivoCambio}`
+                : cambiaAlgo ? `. Se corrigieron los datos del envío. Motivo: ${motivoCambio}` : ''),
             { usuarioId: req.usuario.id, automatico: false });
         await auditar(client, req, { accion: cambiaServicio ? 'pedido_guia_otro_servicio' : 'pedido_guia_generada', entidad: 'pedido', entidad_id: p.numero_orden,
             antes: { guia: actual.numero_guia, transportista: actual.transportista, ...(cambiaServicio ? { servicio_cliente: p.envio_servicio_nombre, costo_cotizado: p.envio_costo_paqueteria } : {}) },
-            despues: { guia: g.guia, transportista, servicio: servicioNombre, costo: g.precio }, motivo: cambiaServicio ? motivoCambio : null });
+            despues: { guia: g.guia, transportista, servicio: servicioNombre, costo: g.precio, cajas: cajas.length }, motivo: cambiaAlgo ? motivoCambio : null });
         await client.query('COMMIT');
     } catch (e) {
         await client.query('ROLLBACK');
-        envia.cancelar(g.carrier, g.guia).catch(() => {});   // no dejar una guía huérfana en la paquetería
+        await descartarGuia(datosEnvio);   // no dejar una guía huérfana en la paquetería
         throw e;
     } finally {
         client.release();
@@ -8049,17 +8277,34 @@ app.post('/api/admin/pedidos/:id/envia/generar', rutaEnvio(async (req, res) => {
     if (p.estado === 'enviado') avisarGuia(p.id, { corregida: false }).catch((e) => console.error('Aviso de guía:', e.message));
     res.json({
         message: `Guía ${g.guia} generada con ${transportista}`,
-        numero_guia: g.guia, transportista, etiqueta_url: g.etiqueta_url, rastreo_url: rastreoUrl, costo: g.precio,
+        numero_guia: g.guia, transportista, etiqueta_url: g.etiqueta_url, rastreo_url: rastreoUrl, costo: g.precio, guias: g.guias, cajas: cajas.length,
     });
-}));
+})));
 
 app.post('/api/admin/pedidos/:id/envia/cancelar', rutaEnvio(async (req, res) => {
     exigirEnvia();
     const p = await pedidoParaGuia(req.params.id);
+    // Guía que no se canceló junto con su pedido: reintentar ahora o, si ya se
+    // canceló directamente en Envia.com, cerrarla a mano (solo administrador).
+    if (req.body && req.body.pendiente) {
+        const pend = (await pool.query(`SELECT * FROM envios_paqueteria WHERE pedido_id = $1 AND cancelacion_pendiente AND NOT cancelada ORDER BY id DESC LIMIT 1`, [p.id])).rows[0];
+        if (!pend) throw new Error('Este pedido ya no tiene guías por cancelar');
+        if (req.body.ya_cancelada) {
+            if (req.usuario.rol !== 'admin') throw new Error('Solo un administrador puede marcarla como cancelada');
+            await pool.query('UPDATE envios_paqueteria SET cancelada = TRUE, cancelada_fecha = CURRENT_TIMESTAMP, cancelacion_pendiente = FALSE WHERE id = $1', [pend.id]);
+            await registrarProceso(pool, p.id, 'envio', `Guía ${pend.guia} marcada como cancelada a mano en Envia.com`, { usuarioId: req.usuario.id, automatico: false });
+            await auditar(pool, req, { accion: 'pedido_guia_cancelada', entidad: 'pedido', entidad_id: p.numero_orden, antes: { guia: pend.guia, transportista: nombrePaqueteria(pend.carrier) }, despues: { cancelada_en: 'Envia.com' } });
+            return res.json({ message: `Guía ${pend.guia} marcada como cancelada` });
+        }
+        const c = await intentarCancelarGuia(pend);
+        if (!c.ok) throw new Error(`La guía sigue sin cancelarse: ${c.motivo}`);
+        return res.json({ message: `Guía ${pend.guia} cancelada en la paquetería` });
+    }
     const e = await envioActivo(pool, p.id);
     if (!e) throw new Error('El pedido no tiene una guía generada con la paquetería');
     if (!['confirmado', 'procesando'].includes(p.estado)) throw new Error('La guía solo se cancela antes de que el pedido salga (confirmado o en preparación)');
-    const r = await envia.cancelar(e.carrier, e.guia);
+    const r = { reembolso: null };
+    for (const g of guiasDeEnvio(e)) { const c = await envia.cancelar(e.carrier, g); if (c.reembolso) r.reembolso = (r.reembolso || 0) + c.reembolso; }
     const client = await pool.connect();
     try {
         await client.query('BEGIN');
@@ -8078,26 +8323,108 @@ app.post('/api/admin/pedidos/:id/envia/cancelar', rutaEnvio(async (req, res) => 
     res.json({ message: `Guía ${e.guia} cancelada${r.reembolso ? ` (reembolso de ${formatoMXN(r.reembolso)})` : ''}` });
 }));
 
+// Guarda lo que respondió la paquetería y hace lo que toca:
+//   entregado            → el pedido enviado pasa solo a "Entregado"
+//   incidencia / regresa → avisa al cliente y al equipo (una vez por cambio)
+// Con varias cajas el pedido se da por entregado hasta que llegan todas.
+async function aplicarRastreo(e, mapa) {
+    const guias = guiasDeEnvio(e);
+    const ts = guias.map((g) => mapa[g]).filter(Boolean);
+    if (!ts.length) { await pool.query('UPDATE envios_paqueteria SET consultado = CURRENT_TIMESTAMP WHERE id = $1', [e.id]); return e; }
+    const clase = (t) => envia.claseEstado(t.estado);
+    const entregadas = ts.filter((t) => clase(t) === 'entregado').length;
+    const t = ts.find((x) => clase(x) === 'regresa') || ts.find((x) => clase(x) === 'incidencia')
+        || (entregadas === guias.length ? ts[0] : ts.find((x) => clase(x) !== 'entregado'));
+    const eventos = ts.length === 1 ? ts[0].eventos
+        : ts.flatMap((x, i) => x.eventos.map((ev) => ({ ...ev, evento: `Caja ${i + 1}: ${ev.evento}` }))).sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')));
+    const nueva = t ? clase(t) : 'camino';   // unas cajas ya llegaron y de otras aún no hay dato
+    const u = (await pool.query(
+        `UPDATE envios_paqueteria SET estado = COALESCE($2, estado), entrega_estimada = COALESCE($3, entrega_estimada), eventos = $4,
+                rastreo_url = COALESCE($5, rastreo_url), clase_estado = COALESCE($6, clase_estado), consultado = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *`,
+        [e.id, t ? t.estado : 'In transit', t ? t.entrega_estimada : null, JSON.stringify(eventos), ts[0].rastreo_url, nueva])).rows[0];
+    // Solo quien hace el cambio da el aviso (dos consultas a la vez no lo repiten).
+    const cambio = nueva && nueva !== e.aviso_clase
+        && (await pool.query('UPDATE envios_paqueteria SET aviso_clase = $2 WHERE id = $1 AND aviso_clase IS DISTINCT FROM $2 RETURNING id', [e.id, nueva])).rows.length > 0;
+    if (nueva === 'entregado') await marcarEntregadoPorPaqueteria(u, cambio);
+    else if (cambio && ['incidencia', 'regresa'].includes(nueva)) await avisarIncidencia(u, nueva, t);
+    return u;
+}
+async function marcarEntregadoPorPaqueteria(e, primeraVez) {
+    if (e.devolucion_id) {
+        if (!primeraVez) return;
+        const d = (await pool.query('SELECT * FROM devoluciones WHERE id = $1', [e.devolucion_id])).rows[0];
+        await registrarProceso(pool, e.pedido_id, 'envio', `El cambio de ${d.folio} se entregó, según ${nombrePaqueteria(e.carrier)} (guía ${e.guia})`);
+        await avisarEnvioCliente(e, 'Tu cambio ya fue entregado', `${nombrePaqueteria(e.carrier)} reporta que entregó tu cambio ${d.folio}. Si no lo recibiste, escríbenos en Soporte.`);
+        return;
+    }
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+        const p = (await client.query('SELECT * FROM pedidos WHERE id = $1 FOR UPDATE', [e.pedido_id])).rows[0];
+        if (!p || p.numero_guia !== e.guia || !['confirmado', 'procesando', 'enviado'].includes(p.estado)) { await client.query('ROLLBACK'); return; }
+        await client.query(`UPDATE pedidos SET estado = 'entregado', fecha_envio = COALESCE(fecha_envio, CURRENT_TIMESTAMP), fecha_entrega = CURRENT_TIMESTAMP WHERE id = $1`, [p.id]);
+        await emitirGarantiasBase(client, p.id);
+        await registrarProceso(client, p.id, 'estado', `Estado: ${p.estado} → entregado, según ${nombrePaqueteria(e.carrier)} (guía ${e.guia})`);
+        await auditar(client, null, { accion: 'pedido_estado', entidad: 'pedido', entidad_id: p.numero_orden, antes: { estado: p.estado }, despues: { estado: 'entregado', guia: e.guia }, motivo: 'Entrega reportada por la paquetería' });
+        await client.query('COMMIT');
+        avisarPronto();
+    } catch (err) { await client.query('ROLLBACK').catch(() => {}); throw err; } finally { client.release(); }
+}
+async function avisarIncidencia(e, clase, t) {
+    const paq = nombrePaqueteria(e.carrier);
+    const ultimo = t && t.eventos && t.eventos[0];
+    const detalle = ultimo ? ` Último movimiento: ${ultimo.evento}${ultimo.lugar ? ` (${ultimo.lugar})` : ''}.` : '';
+    await registrarProceso(pool, e.pedido_id, 'envio', `${paq} reporta ${clase === 'regresa' ? 'que el paquete regresa al remitente' : 'un problema con la entrega'} (guía ${e.guia}).${detalle}`);
+    await avisarEquipoEnvio(e.pedido_id, clase === 'regresa' ? 'Paquete de regreso' : 'Envío con incidencia', `${paq}, guía ${e.guia}.${detalle}`,
+        e.devolucion_id ? `/admin/devoluciones.html?dev=${e.devolucion_id}` : null);
+    await avisarEnvioCliente(e, clase === 'regresa' ? 'Tu paquete viene de regreso' : 'Hubo un problema con la entrega de tu paquete',
+        `${paq} ${clase === 'regresa' ? 'no pudo entregarlo y lo regresa a Kozmok' : 'reportó un problema al entregarlo'}.${detalle} Ya lo estamos revisando; si quieres confirmar tu dirección o teléfono, escríbenos en Soporte.`);
+}
+// Aviso al cliente sobre su paquete: campana y, si quiere, correo.
+async function avisarEnvioCliente(e, titulo, texto) {
+    const c = (await pool.query(
+        `SELECT pe.numero_orden, pe.estado, c.id, c.nombre, c.correo, c.token_baja, COALESCE((c.preferencias->>'estado_pedidos')::boolean, TRUE) AS quiere, (${CLIENTE_AVISABLE}) AS avisable
+         FROM pedidos pe JOIN clientes c ON c.id = pe.cliente_id WHERE pe.id = $1`, [e.pedido_id])).rows[0];
+    if (!c || (!e.devolucion_id && c.estado !== 'enviado')) return;   // antes de salir, el cliente todavía no ve la guía
+    const url = e.devolucion_id ? `/devoluciones.html?dev=${e.devolucion_id}` : rastreoPropio(e.pedido_id);
+    await notificarCliente(pool, c.id, { categoria: 'pedido', titulo, cuerpo: `${c.numero_orden} · ${texto}`, url });
+    if (!c.avisable || !c.quiere) return;
+    await enviarCorreo(pool, { para: c.correo, tipo: 'pedido', cliente_id: c.id, pedido_id: e.pedido_id, notificar: false,
+        asunto: `${titulo} · ${c.numero_orden}`, cuerpo: `Hola ${c.nombre.split(' ')[0]}:\n\n${texto}\n\nPaquetería: ${nombrePaqueteria(e.carrier)}\nNúmero de guía: ${e.guia}`,
+        boton: { texto: 'Ver el recorrido', url: urlBase(null) + url }, bajaUrl: bajaUrlDe(null, c.token_baja, 'estado_pedidos') });
+}
+
+// Rastreo automático: cada minuto revisa unas cuantas guías en camino, cada
+// una como mucho cada RASTREO_AUTO_MIN minutos.
+const RASTREO_AUTO_MIN = Math.max(RASTREO_MIN, Number(process.env.ENVIA_RASTREO_MIN) || 30);
+async function rastrearEnvios() {
+    if (!envia.configurado()) return;
+    const r = await pool.query(
+        `SELECT e.* FROM envios_paqueteria e JOIN pedidos p ON p.id = e.pedido_id
+         WHERE NOT e.cancelada AND NOT e.cancelacion_pendiente AND e.modo = $1 AND COALESCE(e.clase_estado, '') NOT IN ('entregado', 'cancelada')
+           AND (e.devolucion_id IS NOT NULL OR p.estado IN ('confirmado', 'procesando', 'enviado'))
+           AND e.fecha > CURRENT_TIMESTAMP - INTERVAL '60 days'
+           AND (e.consultado IS NULL OR e.consultado < CURRENT_TIMESTAMP - ($2 || ' minutes')::interval)
+         ORDER BY e.consultado NULLS FIRST LIMIT 15`, [envia.CFG.modo, String(RASTREO_AUTO_MIN)]);
+    if (!r.rows.length) return;
+    let mapa;
+    try { mapa = await envia.rastrear(r.rows.flatMap(guiasDeEnvio)); }
+    catch (err) {
+        // Sin respuesta: se vuelve a intentar en el siguiente turno, no cada minuto.
+        await pool.query('UPDATE envios_paqueteria SET consultado = CURRENT_TIMESTAMP WHERE id = ANY($1)', [r.rows.map((e) => e.id)]);
+        throw err;
+    }
+    for (const e of r.rows) await aplicarRastreo(e, mapa).catch((err) => console.error(`Rastreo ${e.guia}:`, err.message));
+}
+
 // Recorrido del paquete: lo guardado y, si ya pasó un rato, lo nuevo de la paquetería.
-async function rastreoDePedido(p, { forzar = false } = {}) {
-    const e = (await pool.query('SELECT * FROM envios_paqueteria WHERE pedido_id = $1 AND NOT cancelada ORDER BY id DESC LIMIT 1', [p.id])).rows[0];
-    const ras = p.numero_guia ? Paqueterias.rastreo(p.transportista, p.numero_guia, p.rastreo_url) : null;
-    if (!e) return { con_recorrido: false, paqueteria: ras && ras.nombre, guia: p.numero_guia, rastreo_url: ras && ras.url };
+async function rastreoDeEnvio(e0, { forzar = false, ras = null } = {}) {
+    let e = e0;
     const minutos = e.consultado ? (Date.now() - new Date(e.consultado).getTime()) / 60000 : Infinity;
-    const terminado = /deliver|entregad|cancel/i.test(e.estado || '');
-    if (envia.configurado() && !terminado && (minutos >= RASTREO_MIN || (forzar && minutos >= 0.5))) {
-        try {
-            const t = (await envia.rastrear([e.guia]))[e.guia];
-            if (t) {
-                const u = await pool.query(
-                    `UPDATE envios_paqueteria SET estado = COALESCE($2, estado), entrega_estimada = COALESCE($3, entrega_estimada), eventos = $4,
-                            rastreo_url = COALESCE($5, rastreo_url), consultado = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *`,
-                    [e.id, t.estado, t.entrega_estimada, JSON.stringify(t.eventos), t.rastreo_url]);
-                Object.assign(e, u.rows[0]);
-            } else await pool.query('UPDATE envios_paqueteria SET consultado = CURRENT_TIMESTAMP WHERE id = $1', [e.id]);
-        } catch (err) {
-            console.error(`Rastreo ${e.guia}:`, err.message);
-        }
+    const terminado = ['entregado', 'cancelada'].includes(envia.claseEstado(e.estado));
+    if (envia.configurado() && e.modo === envia.CFG.modo && !terminado && (minutos >= RASTREO_MIN || (forzar && minutos >= 0.5))) {
+        try { e = await aplicarRastreo(e, await envia.rastrear(guiasDeEnvio(e))); }
+        catch (err) { console.error(`Rastreo ${e.guia}:`, err.message); }
     }
     return {
         con_recorrido: true,
@@ -8110,6 +8437,12 @@ async function rastreoDePedido(p, { forzar = false } = {}) {
         eventos: Array.isArray(e.eventos) ? e.eventos : [],
         actualizado: e.consultado,
     };
+}
+async function rastreoDePedido(p, { forzar = false } = {}) {
+    const e = await envioActivo(pool, p.id);
+    const ras = p.numero_guia ? Paqueterias.rastreo(p.transportista, p.numero_guia, p.rastreo_url) : null;
+    if (!e) return { con_recorrido: false, paqueteria: ras && ras.nombre, guia: p.numero_guia, rastreo_url: ras && ras.url };
+    return rastreoDeEnvio(e, { forzar, ras });
 }
 
 app.get('/api/admin/pedidos/:id/rastreo', rutaEnvio(async (req, res) => {
@@ -10551,6 +10884,11 @@ async function migrarEsquema() {
     fecha            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 )`);
     await pool.query('CREATE INDEX IF NOT EXISTS idx_envios_paqueteria_pedido ON envios_paqueteria(pedido_id)');
+    // Varias cajas, cancelación pendiente y último estado avisado de cada guía.
+    for (const k of ["guias JSONB NOT NULL DEFAULT '[]'::jsonb", 'cancelacion_pendiente BOOLEAN NOT NULL DEFAULT FALSE', 'cancelacion_error VARCHAR(300)',
+                     'cancelacion_intentos INTEGER NOT NULL DEFAULT 0', 'cancelacion_ultimo TIMESTAMP', 'clase_estado VARCHAR(12)', 'aviso_clase VARCHAR(12)']) {
+        await pool.query(`ALTER TABLE envios_paqueteria ADD COLUMN IF NOT EXISTS ${k}`);
+    }
     // La página de rastreo del sandbox de Envia (test.envia.com) no abre: esas guías usan el recorrido de Kozmok.
     await pool.query(`UPDATE pedidos SET rastreo_url = '/pedidos.html?pedido=' || id || '&recorrido=1' WHERE rastreo_url LIKE 'https://test.envia.com/%'`);
     await pool.query(`UPDATE envios_paqueteria SET rastreo_url = NULL WHERE rastreo_url LIKE 'https://test.envia.com/%'`);
@@ -10855,6 +11193,9 @@ async function migrarEsquema() {
     // Control interno: bitácora encadenada, fechas del servidor y registros
     // que no se pueden reescribir (va al final: necesita todas las tablas).
     await pool.query(require('fs').readFileSync(path.join(__dirname, 'db', 'control_interno.sql'), 'utf8'));
+    // Guía del producto de cambio de una devolución (la tabla se crea arriba).
+    await pool.query('ALTER TABLE envios_paqueteria ADD COLUMN IF NOT EXISTS devolucion_id INTEGER REFERENCES devoluciones(id) ON DELETE CASCADE');
+    for (const k of ['guia VARCHAR(50)', 'transportista VARCHAR(100)']) await pool.query(`ALTER TABLE devoluciones ADD COLUMN IF NOT EXISTS ${k}`);
 }
 
 // Página no encontrada: la API responde JSON; el resto, la página 404 de la tienda.

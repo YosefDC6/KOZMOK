@@ -7,7 +7,7 @@
 //
 // .env:
 //   ENVIA_TOKEN=...                  (token de tu cuenta: Desarrolladores → Acceso de API)
-//   ENVIA_PAQUETERIAS=dhl,fedex,estafeta,redpack,paquetexpress
+//   ENVIA_PAQUETERIAS=dhl,paquetexpress   (las paqueterías aliadas de Kozmok)
 //   ENVIA_ORIGEN_*                   (dirección de donde salen los paquetes)
 //   ENVIA_PAQUETE_*                  (caja que se propone por defecto)
 require('./env.js');
@@ -50,7 +50,7 @@ const CFG = {
     modo: real ? 'live' : 'sandbox',
     base: real ? 'https://api.envia.com' : (process.env.ENVIA_API_PRUEBAS || 'https://api-test.envia.com'),   // _PRUEBAS: solo pruebas automáticas
     geocodes: process.env.ENVIA_GEOCODES_PRUEBAS || 'https://geocodes.envia.com',
-    paqueterias: leer('ENVIA_PAQUETERIAS', 'dhl,fedex,estafeta,redpack,paquetexpress')
+    paqueterias: leer('ENVIA_PAQUETERIAS', 'dhl,paquetexpress')
         .split(',').map((s) => s.trim().toLowerCase()).filter((s) => /^[a-z0-9_-]{2,30}$/.test(s)),
     formato: leer('ENVIA_ETIQUETA_TAMANO', 'STOCK_4X6'),
     origen: {
@@ -139,6 +139,21 @@ function telefono(v) {
     return d;
 }
 
+// Datos del destino que pide la guía y todavía faltan: [{ campo, texto }].
+function faltaDestino(d = {}) {
+    const f = [];
+    const pide = (campo, ok, texto2) => { if (!ok) f.push({ campo, texto: texto2 }); };
+    pide('nombre', texto(d.nombre, 80).length >= 3, 'el nombre de quien recibe');
+    pide('telefono', telefono(d.telefono).length === 10, 'un teléfono de 10 dígitos');
+    pide('calle', texto(d.calle, 120).length >= 3, 'la calle');
+    pide('numero', !!texto(d.numero, 20), 'el número exterior');
+    pide('colonia', texto(d.colonia, 100).length >= 2, 'la colonia');
+    pide('ciudad', texto(d.ciudad, 80).length >= 2, 'la ciudad o municipio');
+    pide('estado', !!codigoEstado(d.estado), 'el estado');
+    pide('cp', /^\d{5}$/.test(soloDigitos(d.cp)), 'el código postal (5 dígitos)');
+    return f;
+}
+
 // Valida y arma la dirección de destino en el formato de Envia.
 // soloCotizar: para dar precios basta con CP, ciudad y estado (el precio no
 // depende de la calle); lo demás se completa con datos genéricos.
@@ -161,19 +176,16 @@ function destinoEnvia(d = {}, { soloCotizar = false } = {}) {
         country: 'MX',
         reference: texto(d.referencias, 120) || undefined,
     };
-    const falta = [];
-    if (dest.name.length < 3) falta.push('el nombre de quien recibe');
-    if (dest.phone.length !== 10) falta.push('un teléfono de 10 dígitos');
-    if (dest.street.length < 3) falta.push('la calle');
-    if (!dest.number) falta.push('el número exterior');
-    if (dest.district.length < 2) falta.push('la colonia');
-    if (dest.city.length < 2) falta.push('la ciudad o municipio');
-    if (!dest.state) falta.push('el estado');
-    if (!/^\d{5}$/.test(dest.postalCode)) falta.push('el código postal (5 dígitos)');
-    if (falta.length) throw errorEnvia(`Falta ${falta.join(', ')} del destino`, null, 400);
+    const falta = faltaDestino(d);
+    if (falta.length) throw errorEnvia(`Falta ${falta.map((x) => x.texto).join(', ')} del destino`, null, 400);
     return dest;
 }
 
+// Una caja o varias (pedidos pesados): el valor declarado se reparte entre ellas.
+function paquetesEnvia(paquete, contenido, valor) {
+    const cajas = Array.isArray(paquete) ? paquete : [paquete || {}];
+    return cajas.map((c) => paqueteEnvia(c || {}, contenido, Number(valor) / cajas.length));
+}
 function paqueteEnvia(p = {}, contenido, valor) {
     const n = (v, def, max) => { const x = Number(v); return Number.isFinite(x) && x > 0 ? Math.min(x, max) : def; };
     return {
@@ -214,7 +226,7 @@ const usaSucursal = (nombre) => /ocurre|sucursal|branch/i.test(String(nombre || 
 // acepta una por consulta). Devuelve { opciones: [...], errores: [...] }
 // con las opciones de la más barata a la más cara.
 async function cotizar({ destino, paquete, contenido, valor, soloCotizar = false }) {
-    const body = { origin: origenEnvia(), destination: destinoEnvia(destino, { soloCotizar }), packages: [paqueteEnvia(paquete, contenido, valor)] };
+    const body = { origin: origenEnvia(), destination: destinoEnvia(destino, { soloCotizar }), packages: paquetesEnvia(paquete, contenido, valor) };
     const resultados = await Promise.allSettled(CFG.paqueterias.map(async (carrier) => {
         const { ok, datos } = await llamar('/ship/rate/', { ...body, shipment: { type: 1, carrier } });
         if (!ok) throw errorEnvia(explicar(datos) || 'sin servicio para esta ruta', datos, 400);
@@ -241,15 +253,18 @@ async function cotizar({ destino, paquete, contenido, valor, soloCotizar = false
     return { opciones, errores };
 }
 
-// Genera la guía. Devuelve { carrier, servicio, guia, rastreo_url, etiqueta_url, precio, moneda }.
-async function generar({ destino, paquete, contenido, valor, carrier, servicio, referencia }) {
+// Genera la guía. Devuelve { carrier, servicio, guia, guias, rastreo_url, etiqueta_url, precio, moneda }.
+// guias: todos los números cuando van varias cajas (algunas paqueterías dan
+// uno por caja y otras el mismo para todas); guia es el principal.
+// yaElegida: el cliente la eligió al comprar, aunque hoy ya no sea aliada.
+async function generar({ destino, paquete, contenido, valor, carrier, servicio, referencia, yaElegida = false }) {
     const c = String(carrier || '').toLowerCase();
-    if (!CFG.paqueterias.includes(c)) throw errorEnvia('Elige una de las paqueterías cotizadas', null, 400);
+    if (!yaElegida && !CFG.paqueterias.includes(c)) throw errorEnvia('Elige una de las paqueterías cotizadas', null, 400);
     if (!servicio) throw errorEnvia('Elige el servicio de envío', null, 400);
     const { ok, status, datos } = await llamar('/ship/generate/', {
         origin: origenEnvia(),
         destination: destinoEnvia(destino),
-        packages: [paqueteEnvia(paquete, contenido, valor)],
+        packages: paquetesEnvia(paquete, contenido, valor),
         shipment: { type: 1, carrier: c, service: String(servicio).slice(0, 60) },
         settings: { printFormat: 'PDF', printSize: CFG.formato, currency: 'MXN', comments: texto(referencia, 60) || undefined },
     }, { timeout: 45000 });
@@ -259,10 +274,12 @@ async function generar({ destino, paquete, contenido, valor, carrier, servicio, 
         if (/branch code/i.test(motivo)) motivo = 'ese servicio entrega o recoge en sucursal y pide la clave de la sucursal; elige un servicio a domicilio';
         throw errorEnvia(`La paquetería no generó la guía${motivo ? ': ' + motivo : ''}`, datos, status >= 500 ? 502 : 400);
     }
+    const limpia = (v) => String(v || '').replace(/[^A-Za-z0-9-]/g, '').slice(0, 50);
     return {
+        guias: [...new Set([g, ...[].concat(datos.data || []), ...[].concat(g.packages || [])].map((x) => limpia(x && x.trackingNumber)).filter(Boolean))],
         carrier: String(g.carrier || c).toLowerCase(),
         servicio: String(g.service || servicio),
-        guia: String(g.trackingNumber).replace(/[^A-Za-z0-9-]/g, '').slice(0, 50),
+        guia: limpia(g.trackingNumber),
         // La página de rastreo del sandbox (test.envia.com) no abre: en pruebas
         // el recorrido se ve dentro de Kozmok.
         rastreo_url: CFG.modo === 'live' && /^https:\/\//.test(g.trackUrl || '') ? g.trackUrl : null,
@@ -272,10 +289,32 @@ async function generar({ destino, paquete, contenido, valor, carrier, servicio, 
     };
 }
 
+// Clase del estado que da la paquetería (en inglés o español). El orden
+// importa: "Out for Delivery", "Delivery attempt" o "Return delivered" traen
+// la palabra "deliver" y NO son una entrega.
+function claseEstado(estado) {
+    const t = String(estado || '').trim().toLowerCase();
+    if (!t) return null;
+    if (/cancel|void/.test(t)) return 'cancelada';
+    if (/return|devuel|devoluci|regres/.test(t)) return 'regresa';
+    if (/undeliver|not.?deliver|no.?(fue.?)?entregad|fail|attempt|intento|exception|excepci|incid|delay|retras|problem|lost|extrav|perdid|damag|dañ|held|hold|detenid/.test(t)) return 'incidencia';
+    if (/out.?for|reparto|ruta de entrega/.test(t)) return 'reparto';
+    if (/^(delivered|entregad[oa])(?![a-z])/.test(t)) return 'entregado';
+    if (/transit|shipped|picked|pick.?up|recolect|camino|tránsito|transito/.test(t)) return 'camino';
+    if (/created|cread[oa]|pending|label|information|informacion|información/.test(t)) return 'creada';
+    return null;
+}
+
 // Estado y recorrido de una o varias guías.
 // Devuelve un mapa guia → { estado, entrega_estimada, enviado, entregado, rastreo_url, eventos: [{ fecha, evento, lugar, descripcion }] }
 async function rastrear(guias) {
-    const lista = [...new Set([].concat(guias).filter(Boolean).map(String))].slice(0, 20);
+    const todas = [...new Set([].concat(guias).filter(Boolean).map(String))];
+    if (todas.length > 20) {   // de 20 en 20
+        const mapa = {};
+        for (let i = 0; i < todas.length; i += 20) Object.assign(mapa, await rastrear(todas.slice(i, i + 20)));
+        return mapa;
+    }
+    const lista = todas;
     if (!lista.length) return {};
     const { ok, datos } = await llamar('/ship/generaltrack/', { trackingNumbers: lista });
     if (!ok) throw errorEnvia(`No se pudo consultar el rastreo${explicar(datos) ? ': ' + explicar(datos) : ''}`, datos, 502);
@@ -304,6 +343,7 @@ async function rastrear(guias) {
 // Cancela la guía (solo si la paquetería todavía no recogió el paquete).
 async function cancelar(carrier, guia) {
     const { ok, datos } = await llamar('/ship/cancel/', { carrier: String(carrier || '').toLowerCase(), trackingNumber: String(guia || '') });
+    if (!ok && /already.{0,20}cancel|ya.{0,25}cancelad/i.test(explicar(datos))) return { reembolso: null };   // ya estaba cancelada
     if (!ok) throw errorEnvia(`La paquetería no canceló la guía${explicar(datos) ? ': ' + explicar(datos) : ''}`, datos, 400);
     const d = [].concat(datos.data || [])[0] || {};
     return { reembolso: precio(d.refundedAmount != null ? d.refundedAmount : d.balanceReturned) };
@@ -332,4 +372,4 @@ async function codigoPostal(cp) {
     return { cp: c, estado: codigo, estado_nombre: texto(est.name, 60), ciudad: texto(typeof ciudad === 'string' ? ciudad : '', 80), colonias: [...new Set(colonias)].sort((a, b) => a.localeCompare(b, 'es')) };
 }
 
-module.exports = { CFG, ESTADOS, esSucursal, configurado, faltantes, codigoEstado, cotizar, generar, rastrear, cancelar, codigoPostal, telefono };
+module.exports = { CFG, ESTADOS, esSucursal, configurado, faltantes, codigoEstado, faltaDestino, claseEstado, cotizar, generar, rastrear, cancelar, codigoPostal, telefono };

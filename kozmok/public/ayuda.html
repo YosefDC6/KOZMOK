@@ -27,9 +27,9 @@
 
     <section id="envios" class="card" style="margin-bottom:14px">
         <h3>Envíos y entregas</h3>
-        <p><strong>Tiempo estimado:</strong> 2 a 5 días hábiles según tu estado. Zonas metropolitanas 24–48 h.</p>
-        <p><strong>Costo:</strong> $199 estándar. <strong>Gratis</strong> en compras mayores a $10,000.</p>
-        <p><strong>Seguimiento:</strong> desde <a href="/pedidos.html">Mis pedidos</a> ves el estado de cada compra: confirmado, en preparación, enviado y entregado.</p>
+        <p><strong>Tiempo estimado:</strong> depende de la paquetería y de tu código postal; lo ves junto a cada opción antes de pagar.</p>
+        <p id="ayuda-costo"><strong>Costo:</strong> lo calcula la paquetería según la distancia y el peso de tu compra, y lo eliges en el paso «Envío» del carrito. En compras desde <strong>$10,000</strong> la opción más barata es <strong>gratis</strong> y las demás solo cuestan la diferencia.</p>
+        <p><strong>Seguimiento:</strong> desde <a href="/pedidos.html">Mis pedidos</a> ves el estado de cada compra: confirmado, en preparación, enviado y entregado. Cuando sale, te damos el número de guía y ves el recorrido de tu paquete.</p>
     </section>
 
     <section id="devoluciones" class="card" style="margin-bottom:14px">
@@ -90,6 +90,12 @@
 <script src="/js/chatbot.js"></script>
 <script>
 const cliente = Sesion.cliente();
+// Paqueterías con las que enviamos (o el envío estándar si no se cotiza con ellas).
+api('/checkout/envios/config').then((c) => {
+    const el = document.getElementById('ayuda-costo');
+    if (!c.paqueterias) el.innerHTML = `<strong>Costo:</strong> ${formatoMoneda(c.estandar)} estándar. <strong>Gratis</strong> en compras desde ${formatoMoneda(c.gratis_desde)}.`;
+    else if (c.nombres && c.nombres.length) el.innerHTML += ` Enviamos con <strong>${c.nombres.map(escHTML).join(' y ')}</strong>.`;
+}).catch(() => null);
 document.getElementById('contacto-cta').innerHTML = cliente
     ? `<a class="btn btn-primary" href="/soporte.html">Abrir un ticket</a>
        <a class="btn btn-outline" href="/soporte.html" style="margin-left:8px">Ver mis tickets</a>`
