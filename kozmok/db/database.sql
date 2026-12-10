@@ -596,7 +596,9 @@ CREATE TABLE direcciones (
     cliente_id     INTEGER NOT NULL REFERENCES clientes(id) ON DELETE CASCADE,
     alias          VARCHAR(50),            -- "Casa", "Oficina"
     destinatario   VARCHAR(150),
-    calle          VARCHAR(200) NOT NULL,  -- calle, número, colonia
+    calle          VARCHAR(200) NOT NULL,
+    numero         VARCHAR(20),            -- exterior e interior: "102 int. 4"
+    colonia        VARCHAR(100),
     ciudad         VARCHAR(100),
     estado         VARCHAR(100),
     codigo_postal  VARCHAR(15),

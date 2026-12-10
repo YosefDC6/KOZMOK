@@ -229,7 +229,7 @@ async function cargarCarrito() {
         ? `<div class="field"><label>Enviar a una dirección guardada</label>
              <select id="dir-guardada" onchange="usarDireccionGuardada()">
                <option value="">— Escribir otra dirección —</option>
-               ${DIRECCIONES.map((d) => `<option value="${d.id}" ${(DIR_NUEVA.guardada != null ? String(DIR_NUEVA.guardada) === String(d.id) : d.predeterminada) ? 'selected' : ''}>${escHTML(d.alias || 'Dirección')} · ${escHTML(d.calle)}</option>`).join('')}
+               ${DIRECCIONES.map((d) => `<option value="${d.id}" ${(DIR_NUEVA.guardada != null ? String(DIR_NUEVA.guardada) === String(d.id) : d.predeterminada) ? 'selected' : ''}>${escHTML(d.alias || 'Dirección')} · ${escHTML([d.calle, d.numero].filter(Boolean).join(' '))}</option>`).join('')}
              </select>
            </div>`
         : `<p style="font-size:.82rem;color:var(--text-muted)">Tip: guarda direcciones en <a href="/direcciones.html">tu perfil</a> para el próximo pedido.</p>`;
@@ -579,7 +579,7 @@ function direccionGuardada() {
 // Destino para cotizar y para la guía.
 function destinoActual() {
     const g = direccionGuardada();
-    if (g) return { cp: soloDig(g.codigo_postal).slice(0, 5), ciudad: g.ciudad || '', estado: g.estado || '', calle: g.calle || '',
+    if (g) return { cp: soloDig(g.codigo_postal).slice(0, 5), ciudad: g.ciudad || '', estado: g.estado || '', calle: g.calle || '', numero: g.numero || '', colonia: g.colonia || '',
         nombre: g.destinatario || (Sesion.cliente() || {}).nombre || '', telefono: g.telefono || (Sesion.cliente() || {}).telefono || '', referencias: g.referencias || '' };
     const c = Sesion.cliente() || {};
     const d = DIR_NUEVA;
@@ -593,7 +593,7 @@ function faltaDireccion() {
     const d = destinoActual();
     if (g) {
         if (!ENVIO_CFG.paqueterias) return '';
-        if (!/^\d{5}$/.test(d.cp) || !d.ciudad || !d.estado) return 'A tu dirección guardada le falta el código postal, la ciudad o el estado: complétala en Mis direcciones o escribe otra.';
+        if ((g.faltan || []).length) return `A tu dirección guardada le falta ${g.faltan.map((x) => x.texto).join(', ')}`;
         return '';
     }
     if (!d.calle || !d.numero) return 'Escribe la calle y el número';
@@ -607,7 +607,7 @@ function faltaDireccion() {
 // Texto de la dirección que se guarda en el pedido.
 function componerDireccion() {
     const g = direccionGuardada();
-    if (g) return [g.calle, g.ciudad, g.estado, g.codigo_postal].filter(Boolean).join(', ');
+    if (g) return [[g.calle, g.numero].filter(Boolean).join(' '), g.colonia, g.ciudad, g.estado, g.codigo_postal].filter(Boolean).join(', ');
     const d = destinoActual();
     if (!d.calle) return '';
     return [`${d.calle} ${d.numero}`.trim(), d.colonia, d.ciudad, nombreEstado(d.estado), d.cp].filter(Boolean).join(', ');
@@ -638,6 +638,42 @@ async function buscarCP(cp) {
     } catch { /* se escriben a mano */ }
 }
 
+// Dirección guardada a la que le falta algo (p. ej. la colonia): se completa
+// aquí mismo y queda guardada para la próxima compra.
+const CAMPO_DIR = { nombre: ['destinatario', 'Quién recibe'], telefono: ['telefono', 'Teléfono (10 dígitos)'], calle: ['calle', 'Calle'], numero: ['numero', 'Número (ext. e int.)'],
+    colonia: ['colonia', 'Colonia'], ciudad: ['ciudad', 'Ciudad o municipio'], estado: ['estado', 'Estado'], cp: ['codigo_postal', 'Código postal'] };
+function completarGuardadaHTML(g) {
+    if (!ENVIO_CFG.paqueterias || !(g.faltan || []).length) return '';
+    return `<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
+        <p style="margin:0 0 8px;color:var(--warning);font-size:.86rem">${icon('alert', 14)} Completa tu dirección para poder enviarte el pedido:</p>
+        ${g.faltan.map(({ campo }) => `<div class="field"><label>${CAMPO_DIR[campo][1]}</label>${campo === 'estado'
+            ? `<select data-completa="estado"><option value="">Elige tu estado</option>${(ENVIO_CFG.estados || []).map((e) => `<option value="${e.codigo}">${escHTML(e.nombre)}</option>`).join('')}</select>`
+            : `<input data-completa="${campo}" maxlength="100" ${campo === 'colonia' ? 'list="dg-colonias"' : ''} value="${escHTML(g[CAMPO_DIR[campo][0]] || '')}" />`}</div>`).join('')}
+        <datalist id="dg-colonias"></datalist>
+        <button type="button" class="btn btn-primary btn-sm" onclick="completarGuardada(this)">Guardar dirección</button></div>`;
+}
+async function sugerirColonias(cp) {
+    try {
+        const z = await api(`/envios/cp/${soloDig(cp)}`);
+        const dl = document.getElementById('dg-colonias'); if (!dl) return;
+        dl.innerHTML = (z.colonias || []).map((c) => `<option value="${escHTML(c)}">`).join('');
+        const el = document.querySelector('[data-completa="colonia"]');
+        if (el && !el.value && (z.colonias || []).length === 1) el.value = z.colonias[0];
+    } catch { /* se escribe a mano */ }
+}
+async function completarGuardada(btn) {
+    const g = direccionGuardada();
+    const body = {};
+    document.querySelectorAll('[data-completa]').forEach((el) => { body[CAMPO_DIR[el.dataset.completa][0]] = el.value.trim(); });
+    btn.disabled = true;
+    try {
+        const r = await api(`/clientes/${Sesion.cliente().id}/direcciones/${g.id}`, { method: 'PUT', body });
+        Object.assign(g, r.direccion);
+        toast('Dirección completa y guardada', 'ok');
+        usarDireccionGuardada();
+    } catch (e) { toast(e.message, 'warn'); btn.disabled = false; }
+}
+
 function usarDireccionGuardada() {
     const sel = document.getElementById('dir-guardada');
     const g = direccionGuardada();
@@ -647,7 +683,8 @@ function usarDireccionGuardada() {
     const info = document.getElementById('dir-elegida');
     if (info) {
         info.hidden = !g;
-        if (g) info.innerHTML = `${escHTML([g.destinatario, g.calle].filter(Boolean).join(' · '))}<br>${escHTML([g.ciudad, g.estado, g.codigo_postal].filter(Boolean).join(', '))}${g.telefono ? ' · Tel. ' + escHTML(g.telefono) : ''}`;
+        if (g) info.innerHTML = `${escHTML([g.destinatario, [[g.calle, g.numero].filter(Boolean).join(' '), g.colonia].filter(Boolean).join(', ')].filter(Boolean).join(' · '))}<br>${escHTML([g.ciudad, g.estado, g.codigo_postal].filter(Boolean).join(', '))}${g.telefono ? ' · Tel. ' + escHTML(g.telefono) : ''}${completarGuardadaHTML(g)}`;
+        if (g && (g.faltan || []).some((x) => x.campo === 'colonia')) sugerirColonias(g.codigo_postal);
     }
     const input = document.getElementById('direccion');
     if (input) input.value = componerDireccion();

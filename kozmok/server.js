@@ -1749,6 +1749,13 @@ function destinoParaGuia(cotizado, contacto) {
     if (tel.length === 10) d.telefono = tel;
     return d;
 }
+// Con paquetería elegida el pedido no se crea si falta un dato de la guía
+// (así el equipo no tiene que pedírselo después al cliente).
+function exigirDestinoCompleto(opcion, contacto) {
+    if (!opcion || !opcion.carrier) return;
+    const falta = envia.faltaDestino(destinoParaGuia(opcion.destino, contacto));
+    if (falta.length) throw new Error(`A la dirección de envío le falta ${falta.map((x) => x.texto).join(', ')}`);
+}
 // Opción guardada que manda el navegador ({ clave, opcion }); null si no vale.
 function opcionEnvioGuardada(sel, clienteId, items) {
     if (!sel || !sel.clave) return null;
@@ -3214,6 +3221,7 @@ const procesarCompra = asyncRoute(async (req, res) => {
         if (opcionEnvio && !String(direccion_envio || '').includes(opcionEnvio.cp)) {
             throw Object.assign(new Error('La dirección cambió: vuelve a elegir la paquetería para ese código postal.'), { codigo: 'envio_vencido' });
         }
+        exigirDestinoCompleto(opcionEnvio, req.body.envio_contacto);
         let cot = cotizarLineas(lineas, promos, imps, { cupon, opcionEnvio });
         if (cupon && cot.cupon && cot.cupon.error) throw new Error(cot.cupon.error);
         let descuento = 0;
@@ -4595,17 +4603,45 @@ app.delete('/api/clientes/:id/resenas/:productoId', asyncRoute(async (req, res) 
 // DIRECCIONES DEL CLIENTE
 // =========================================================
 
+// "Av. Juárez No. 102 int. 4" → { calle, numero: '102', interior: 'Interior 4' }.
+// "No." solo como palabra aparte: en "Moreno 12" es parte de la calle.
+function separarCalle(texto) {
+    const t = String(texto || '').trim();
+    const m = t.match(/^(.*?)(?:\s*#|\s+(?:no|núm|num)\b\.?)?\s*(\d+[A-Za-z]?(?:\s*(?:int\.?|interior)\s*\S+)?)$/i);
+    if (!m || !m[1]) return { calle: t, numero: '', interior: '' };
+    const [ext, ...int] = m[2].trim().split(/\s+(?=int)/i);
+    return { calle: m[1].trim(), numero: ext, interior: int.join(' ').replace(/^int\.?\s*|^interior\s*/i, 'Interior ') };
+}
+const lineaCalle = (d) => [[d.calle, d.numero].filter(Boolean).join(' '), d.colonia].filter(Boolean).join(', ');
+// Cada dirección dice qué le falta para poder generar su guía de envío (el
+// nombre y el teléfono, si no los trae, son los de la cuenta).
+const destinoDeDireccion = (d, c) => ({ nombre: d.destinatario || (c && c.nombre), telefono: d.telefono || (c && c.telefono), calle: d.calle, numero: d.numero,
+    colonia: d.colonia, ciudad: d.ciudad, estado: d.estado, cp: d.codigo_postal });
+const conFaltantes = (d, c) => ({ ...d, estado_codigo: envia.codigoEstado(d.estado), faltan: envia.faltaDestino(destinoDeDireccion(d, c)) });
+// Datos de una dirección que se guarda: recortados y con el nombre del estado.
+function leerDireccion(b = {}) {
+    const max = { alias: 50, destinatario: 80, calle: 120, numero: 20, colonia: 100, ciudad: 80, estado: 100, codigo_postal: 5, telefono: 15, referencias: 120 };
+    const d = {};
+    for (const [k, n] of Object.entries(max)) if (b[k] != null) d[k] = String(b[k]).trim().slice(0, n);
+    if (d.estado) { const e = envia.ESTADOS.find((x) => x.codigo === envia.codigoEstado(d.estado)); if (e) d.estado = e.nombre; }
+    return d;
+}
+
 app.get('/api/clientes/:id/direcciones', asyncRoute(async (req, res) => {
     const result = await pool.query(
         'SELECT * FROM direcciones WHERE cliente_id = $1 ORDER BY predeterminada DESC, id ASC',
         [req.params.id]
     );
-    res.json(result.rows);
+    const c = (await pool.query('SELECT nombre, telefono FROM clientes WHERE id = $1', [req.params.id])).rows[0];
+    res.json(result.rows.map((d) => conFaltantes(d, c)));
 }));
 
 app.post('/api/clientes/:id/direcciones', asyncRoute(async (req, res) => {
-    const { alias, destinatario, calle, ciudad, estado, codigo_postal, telefono, referencias, predeterminada } = req.body;
-    if (!calle) return res.status(400).json({ message: 'La calle y número son requeridos' });
+    const { alias, destinatario, calle, numero, colonia, ciudad, estado, codigo_postal, telefono, referencias } = leerDireccion(req.body);
+    const predeterminada = !!req.body.predeterminada;
+    const cuenta = (await pool.query('SELECT nombre, telefono FROM clientes WHERE id = $1', [req.params.id])).rows[0];
+    const falta = envia.faltaDestino(destinoDeDireccion({ destinatario, telefono, calle, numero, colonia, ciudad, estado, codigo_postal }, cuenta));
+    if (falta.length) return res.status(400).json({ message: `Falta ${falta.map((x) => x.texto).join(', ')}`, faltan: falta });
 
     const client = await pool.connect();
     try {
@@ -4616,10 +4652,10 @@ app.post('/api/clientes/:id/direcciones', asyncRoute(async (req, res) => {
         const count = await client.query('SELECT COUNT(*)::int AS n FROM direcciones WHERE cliente_id = $1', [req.params.id]);
         const esPrimera = count.rows[0].n === 0;
         const result = await client.query(
-            `INSERT INTO direcciones (cliente_id, alias, destinatario, calle, ciudad, estado, codigo_postal, telefono, referencias, predeterminada)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+            `INSERT INTO direcciones (cliente_id, alias, destinatario, calle, ciudad, estado, codigo_postal, telefono, referencias, predeterminada, numero, colonia)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
             [req.params.id, alias || null, destinatario || null, calle, ciudad || null, estado || null,
-                codigo_postal || null, telefono || null, referencias || null, predeterminada || esPrimera]
+                codigo_postal || null, telefono || null, referencias || null, predeterminada || esPrimera, numero, colonia]
         );
         await client.query('COMMIT');
         res.status(201).json({ message: 'Dirección guardada', direccion: result.rows[0] });
@@ -4632,7 +4668,16 @@ app.post('/api/clientes/:id/direcciones', asyncRoute(async (req, res) => {
 }));
 
 app.put('/api/clientes/:id/direcciones/:dirId', asyncRoute(async (req, res) => {
-    const { alias, destinatario, calle, ciudad, estado, codigo_postal, telefono, referencias, predeterminada } = req.body;
+    const { alias, destinatario, calle, numero, colonia, ciudad, estado, codigo_postal, telefono, referencias } = leerDireccion(req.body);
+    const predeterminada = req.body.predeterminada == null ? null : !!req.body.predeterminada;
+    // Al editar, la dirección queda completa; marcarla como predeterminada no lo exige.
+    if ([calle, numero, colonia, ciudad, estado, codigo_postal, telefono, destinatario].some((v) => v !== undefined)) {
+        const antes = (await pool.query('SELECT * FROM direcciones WHERE id = $1 AND cliente_id = $2', [req.params.dirId, req.params.id])).rows[0];
+        if (!antes) return res.status(404).json({ message: 'Dirección no encontrada' });
+        const cuenta = (await pool.query('SELECT nombre, telefono FROM clientes WHERE id = $1', [req.params.id])).rows[0];
+        const falta = envia.faltaDestino(destinoDeDireccion({ ...antes, ...leerDireccion(req.body) }, cuenta));
+        if (falta.length) return res.status(400).json({ message: `Falta ${falta.map((x) => x.texto).join(', ')}`, faltan: falta });
+    }
     const client = await pool.connect();
     try {
         await client.query('BEGIN');
@@ -4645,14 +4690,15 @@ app.put('/api/clientes/:id/direcciones/:dirId', asyncRoute(async (req, res) => {
                 calle = COALESCE($3, calle), ciudad = COALESCE($4, ciudad),
                 estado = COALESCE($5, estado), codigo_postal = COALESCE($6, codigo_postal),
                 telefono = COALESCE($7, telefono), referencias = COALESCE($8, referencias),
-                predeterminada = COALESCE($9, predeterminada)
+                predeterminada = COALESCE($9, predeterminada), numero = COALESCE($12, numero), colonia = COALESCE($13, colonia)
              WHERE id = $10 AND cliente_id = $11 RETURNING *`,
             [alias, destinatario, calle, ciudad, estado, codigo_postal, telefono, referencias,
-                predeterminada, req.params.dirId, req.params.id]
+                predeterminada, req.params.dirId, req.params.id, numero, colonia]
         );
         if (result.rows.length === 0) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Dirección no encontrada' }); }
         await client.query('COMMIT');
-        res.json({ message: 'Dirección actualizada', direccion: result.rows[0] });
+        const c = (await pool.query('SELECT nombre, telefono FROM clientes WHERE id = $1', [req.params.id])).rows[0];
+        res.json({ message: 'Dirección actualizada', direccion: conFaltantes(result.rows[0], c) });
     } catch (e) {
         await client.query('ROLLBACK');
         throw e;
@@ -8084,28 +8130,29 @@ async function destinoSugerido(pedido) {
         if (e.estado) d.estado = envia.codigoEstado(e.estado);
         if (e.nombre) d.nombre = e.nombre;
         if (envia.telefono(e.telefono).length === 10) d.telefono = envia.telefono(e.telefono);
-        if (d.calle && d.numero) return d;
+        if (d.calle && d.numero && d.colonia) return d;
     }
+    const delPedido = e && e.cp ? { ...d } : null;
     let guardada = null;
     if (pedido.cliente_id && texto) {
         const dirs = (await pool.query('SELECT * FROM direcciones WHERE cliente_id = $1', [pedido.cliente_id])).rows;
-        const norm = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
-        guardada = dirs.find((x) => norm([x.calle, x.ciudad, x.estado, x.codigo_postal].filter(Boolean).join(', ')) === norm(texto))
-            || dirs.find((x) => x.calle && norm(texto).startsWith(norm(x.calle)));
+        // Sin acentos, puntos ni "No." / "int." / "Col.": la misma dirección
+        // se reconoce aunque el cliente la haya reescrito por campos después.
+        const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ')
+            .replace(/\b(no|num|int|interior|col|colonia)\b/g, ' ').replace(/\s+/g, ' ').trim();
+        guardada = dirs.find((x) => norm([lineaCalle(x), x.ciudad, x.estado, x.codigo_postal].filter(Boolean).join(', ')) === norm(texto))
+            || dirs.find((x) => x.calle && norm(texto).startsWith(norm([x.calle, x.numero].filter(Boolean).join(' '))));
     }
     const partes = (guardada ? String(guardada.calle) : texto).split(',').map((s) => s.trim()).filter(Boolean);
-    const primera = partes.shift() || '';
-    // "No." solo como palabra aparte: en "Moreno 12" es parte de la calle.
-    const m = primera.match(/^(.*?)(?:\s*#|\s+(?:no|núm|num)\b\.?)?\s*(\d+[A-Za-z]?(?:\s*(?:int\.?|interior)\s*\S+)?)$/i);
     let interior = '';
-    if (m && m[1]) {
-        d.calle = m[1].trim();
-        // Envia no tiene campo de interior: va en las referencias.
-        const [ext, ...int] = m[2].trim().split(/\s+(?=int)/i);
-        d.numero = ext; interior = int.join(' ').replace(/^int\.?\s*|^interior\s*/i, 'Interior ');
-    } else d.calle = primera;
+    if (guardada && guardada.numero) {
+        d.calle = guardada.calle; d.numero = guardada.numero; partes.length = 0;
+    } else {
+        const x = separarCalle(partes.shift() || '');
+        d.calle = x.calle; d.numero = x.numero; interior = x.interior;   // Envia no tiene campo de interior: va en las referencias
+    }
     if (guardada) {
-        d.colonia = partes.join(', ');
+        d.colonia = guardada.colonia || partes.join(', ');
         d.ciudad = guardada.ciudad || '';
         d.estado = envia.codigoEstado(guardada.estado);
         d.cp = String(guardada.codigo_postal || '').replace(/\D/g, '').slice(0, 5);
@@ -8116,10 +8163,20 @@ async function destinoSugerido(pedido) {
         const cp = texto.match(/\b(\d{5})\b/);
         if (cp) d.cp = cp[1];
         const resto = partes.filter((p) => !/^\d{5}$/.test(p) && !/^c\.?\s?p\.?\s*\d{5}$/i.test(p));
+        const ciudad = d.ciudad.toLowerCase();
         // De atrás hacia adelante: estado, ciudad y lo demás es la colonia.
         if (resto.length && envia.codigoEstado(resto[resto.length - 1])) d.estado = envia.codigoEstado(resto.pop());
-        if (resto.length >= 2) d.ciudad = resto.pop();
+        // Si solo queda un dato y no se sabe la ciudad, es la ciudad: la colonia
+        // se deja vacía para pedirla (nunca se pone la ciudad como colonia).
+        if (resto.length >= 2 || (resto.length && (!ciudad || resto[resto.length - 1].toLowerCase() === ciudad))) d.ciudad = resto.pop();
         d.colonia = resto.join(', ');
+    }
+    // Lo que sí venía en el pedido manda sobre la dirección guardada.
+    if (delPedido) {
+        for (const k of ['colonia', 'ciudad', 'estado', 'cp', 'referencias']) if (delPedido[k]) d[k] = delPedido[k];
+        if (e.nombre) d.nombre = delPedido.nombre;
+        if (envia.telefono(e.telefono).length === 10) d.telefono = delPedido.telefono;
+        if (e.calle && e.numero) { d.calle = delPedido.calle; d.numero = delPedido.numero; interior = ''; }
     }
     if (interior) d.referencias = [interior, d.referencias].filter(Boolean).join(', ').slice(0, 120);
     return d;
@@ -8613,7 +8670,7 @@ app.get('/api/admin/erp/clientes', asyncRoute(async (req, res) => {
     const r = await pool.query(`
         SELECT c.id, c.nombre, c.correo, c.telefono, c.empresa, c.ciudad, c.etapa_crm, c.puntos,
                COALESCE(m.total_compras, 0) AS total_compras,
-               (SELECT CONCAT_WS(', ', d.calle, d.ciudad, d.estado) FROM direcciones d
+               (SELECT CONCAT_WS(', ', CONCAT_WS(' ', d.calle, d.numero), d.colonia, d.ciudad, d.estado) FROM direcciones d
                  WHERE d.cliente_id = c.id ORDER BY d.predeterminada DESC, d.id LIMIT 1) AS direccion
         FROM clientes c LEFT JOIN metricas_clientes m ON m.cliente_id = c.id
         WHERE c.estado_cliente = 'activo'
@@ -8651,7 +8708,7 @@ app.get('/api/admin/erp/clientes-consulta/:id', asyncRoute(async (req, res) => {
                c.puntos, c.fecha_registro,
                COALESCE(m.total_compras, 0)::int AS total_compras, COALESCE(m.valor_total_compras, 0) AS valor_total,
                COALESCE(m.ticket_promedio, 0) AS ticket_promedio,
-               (SELECT CONCAT_WS(', ', d.calle, d.ciudad, d.estado) FROM direcciones d
+               (SELECT CONCAT_WS(', ', CONCAT_WS(' ', d.calle, d.numero), d.colonia, d.ciudad, d.estado) FROM direcciones d
                  WHERE d.cliente_id = c.id ORDER BY d.predeterminada DESC, d.id LIMIT 1) AS direccion,
                (SELECT MAX(i.fecha) FROM interacciones i WHERE i.cliente_id = c.id) AS ultima_interaccion
         FROM clientes c LEFT JOIN metricas_clientes m ON m.cliente_id = c.id
@@ -8835,6 +8892,7 @@ const procesarOrdenERP = asyncRoute(async (req, res) => {
             opcionEnvio = opcionEnvioGuardada(req.body.envio, 'u' + req.usuario.id, detalle) || undefined;
             if (!opcionEnvio && envia.configurado()) throw new Error('Cotiza y elige la paquetería del envío (las opciones vencen a los 60 minutos)');
             if (opcionEnvio && !direccion_envio.includes(opcionEnvio.cp)) throw new Error('La dirección cambió: vuelve a cotizar el envío para ese código postal');
+            exigirDestinoCompleto(opcionEnvio, req.body.envio_contacto);
         }
         const cot = cotizarLineas(detalle, promos, imps, { opcionEnvio });
         subtotal = cot.subtotal;
@@ -10850,6 +10908,21 @@ async function migrarEsquema() {
                 [x.id, e.peso, e.largo, e.ancho, e.alto]);
         }
         if (sin.rows.length) console.log(`Envíos: ${sin.rows.length} producto(s) sin peso tomaron el típico de su categoría (se cambia en Productos).`);
+    }
+    // Direcciones con número y colonia aparte (los pide la paquetería). Las de
+    // antes tenían todo en "calle": se separan las que se entienden solas; a
+    // las demás el cliente les completa lo que falte al comprar.
+    await pool.query('ALTER TABLE direcciones ADD COLUMN IF NOT EXISTS numero VARCHAR(20)');
+    await pool.query('ALTER TABLE direcciones ADD COLUMN IF NOT EXISTS colonia VARCHAR(100)');
+    for (const d of (await pool.query('SELECT * FROM direcciones WHERE numero IS NULL AND colonia IS NULL')).rows) {
+        const [primera, ...resto] = String(d.calle).split(',').map((t) => t.trim()).filter(Boolean);
+        const x = separarCalle(primera);
+        if (!x.numero) continue;
+        const igual = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+        const colonia = resto.filter((t) => !/^(c\.?\s?p\.?\s*)?\d{5}$/i.test(t) && !igual(t, d.ciudad) && !igual(t, d.estado)).join(', ').replace(/^col(?:onia\b|\.)\s*/i, '');
+        const numero = [x.numero, x.interior.replace(/^Interior/, 'int.')].filter(Boolean).join(' ');
+        if (numero.length > 20 || colonia.length > 100) continue;
+        await pool.query('UPDATE direcciones SET calle = $2, numero = $3, colonia = $4 WHERE id = $1', [d.id, x.calle, numero, colonia || null]);
     }
     // Lo que el cliente eligió para el envío en el carrito.
     for (const k of ['envio_carrier VARCHAR(40)', 'envio_servicio VARCHAR(60)', 'envio_servicio_nombre VARCHAR(120)',

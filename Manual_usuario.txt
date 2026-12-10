@@ -552,8 +552,9 @@ Seguridad de sesion  (Etapa 5, detalle en 4.16 y en SEGURIDAD.md)
      campos: calle, numero, codigo postal (llena solo la ciudad, el estado
      y la lista de colonias), colonia, ciudad, estado, quien recibe,
      telefono de 10 digitos (lo pide la paqueteria) y referencias. A una
-     direccion guardada le debe venir el codigo postal, la ciudad y el
-     estado (si no, se completa en Mis direcciones).
+     direccion guardada que le falte un dato (p. ej. la colonia) se le
+     completa ahi mismo y queda guardada. Sin los datos completos no se
+     puede comprar, asi la guia sale sin pedirle nada mas al cliente.
    - ELEGIR PAQUETERIA: con la direccion lista, "¿Como lo enviamos?"
      muestra las opciones de las paqueterias aliadas de Kozmok (por defecto
      DHL y Paquetexpress; se cambian en ENVIA_PAQUETERIAS del .env) para
@@ -774,6 +775,10 @@ Seguridad de sesion  (Etapa 5, detalle en 4.16 y en SEGURIDAD.md)
 
    Direcciones (direcciones.html)
       - Alta/edicion/borrado de direcciones; marcar una como predeterminada.
+      - Calle, numero, codigo postal, colonia, ciudad, estado y telefono son
+        obligatorios (los pide la paqueteria). El codigo postal llena la
+        ciudad y el estado y sugiere las colonias. Si a una direccion de
+        antes le falta algo, aqui se indica.
 
    Metodos de pago (pagos.html)
       - Tus tarjetas guardadas (marca, ultimos 4, titular, expiracion).
